@@ -28,11 +28,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-none
-      - run: cargo build -p sexton --release --target x86_64-unknown-none
       - run: |
+          cargo build -p sexton --release --target x86_64-unknown-none
+          cargo build -p phantom --release --target x86_64-unknown-none
           mkdir -p build
           cp target/x86_64-unknown-none/release/sexton build/sexton.elf
-          SEXTON_BIN=build/sexton.elf cargo build -p marrow --release --target x86_64-unknown-none
+          cp target/x86_64-unknown-none/release/phantom build/phantom.elf
+          SEXTON_BIN=build/sexton.elf PHANTOM_BIN=build/phantom.elf cargo build -p marrow --release --target x86_64-unknown-none
       - name: the kernel must be a 64-bit elf
         run: |
           python3 - <<'PY'
@@ -87,7 +89,7 @@ jobs:
               events.append({"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": name}}})
           f.write(json.dumps({"execute": "input-send-event", "arguments": {"events": events}}) + "\n")
           f.flush()
-          f.readline()
+          f.readline()'
           sleep 2
           kill $QPID || true
           cat serial.log
