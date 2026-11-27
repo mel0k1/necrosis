@@ -31,10 +31,12 @@ jobs:
       - run: |
           cargo build -p sexton --release --target x86_64-unknown-none
           cargo build -p phantom --release --target x86_64-unknown-none
+          cargo build -p ossuary --release --target x86_64-unknown-none
           mkdir -p build
           cp target/x86_64-unknown-none/release/sexton build/sexton.elf
           cp target/x86_64-unknown-none/release/phantom build/phantom.elf
-          SEXTON_BIN=build/sexton.elf PHANTOM_BIN=build/phantom.elf cargo build -p marrow --release --target x86_64-unknown-none
+          cp target/x86_64-unknown-none/release/ossuary build/ossuary.elf
+          SEXTON_BIN=build/sexton.elf PHANTOM_BIN=build/phantom.elf OSSUARY_BIN=build/ossuary.elf cargo build -p marrow --release --target x86_64-unknown-none
       - name: the kernel must be a 64-bit elf
         run: |
           python3 - <<'PY'
@@ -93,8 +95,9 @@ jobs:
           sleep 2
           kill $QPID || true
           cat serial.log
-          grep -q "necrosis 0.4.0 x86_64" serial.log
-          grep -q "seance: the gravekeeper answered" serial.log
+          grep -q "necrosis 0.5.0 x86_64" serial.log
+          grep -q "ossuary: the same body, the same grave" serial.log
+          grep -q "ossuary: the vault is sealed, 3 bodies in 2 graves" serial.log
           grep -q "phantom: listening to the keys" serial.log
           grep -q "morgue" serial.log
           echo "phantom typed morgue from ring 3"
