@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/marrow", "crates/seance"]
+members = ["crates/marrow", "crates/seance", "crates/sexton"]
 
 [profile.release]
+panic = "abort"
+
+[profile.dev]
 panic = "abort"

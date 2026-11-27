@@ -1,0 +1,265 @@
+use core::arch::asm;
+use crate::boot;
+
+const PRESENT: u64 = 1;
+const WRITABLE: u64 = 2;
+const USER: u64 = 4;
+const NOEXEC: u64 = 1 << 63;
+const PT_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
+
+pub const BOARD_ADDR: u64 = 0x3000_0000;
+pub const STACK_TOP: u64 = 0x7000_0000;
+pub const STACK_PAGES: u64 = 8;
+
+static mut BUMP_TOP: u64 = 0;
+static mut BUMP_PTR: u64 = 0;
+static mut HHDM: u64 = 0;
+static mut CR3: u64 = 0;
+
+pub fn init() {
+    unsafe {
+        let hhdm = boot::hhdm().unwrap_or(0);
+        HHDM = hhdm;
+        CR3 = read_cr3() & PT_ADDR_MASK;
+        if let Some(map) = boot::memmap() {
+            let count = map.entry_count as usize;
+            for i in (0..count).rev() {
+                let entry = &*(*map.entries.add(i));
+                if entry.kind != boot::MEMMAP_USABLE {
+                    continue;
+                }
+                let end = entry.base + entry.length;
+                let top = end & !0xfff;
+                let bottom = ((entry.base + 0xfff) & !0xfff) + 0x1000_0000;
+                if top > bottom {
+                    BUMP_TOP = top;
+                    BUMP_PTR = top - 0x20000;
+                    break;
+                }
+            }
+        }
+        let efer = msr_read(0xc000_0080);
+        msr_write(0xc000_0080, efer | 1 << 11);
+    }
+}
+
+fn read_cr3() -> u64 {
+    let value: u64;
+    unsafe {
+        asm!("mov {}, cr3", out(reg) value, options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
+fn msr_read(msr: u32) -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        asm!("rdmsr", out("eax") low, out("edx") high, in("ecx") msr, options(nomem, nostack, preserves_flags));
+    }
+    (high as u64) << 32 | low as u64
+}
+
+fn msr_write(msr: u32, value: u64) {
+    unsafe {
+        asm!("wrmsr", in("eax") value as u32, in("edx") (value >> 32) as u32, in("ecx") msr, options(nostack, preserves_flags));
+    }
+}
+
+pub fn alloc_frame() -> Option<u64> {
+    unsafe {
+        let next = BUMP_PTR.checked_sub(0x1000)?;
+        BUMP_PTR = next;
+        if next < BUMP_TOP - 0x10_0000 {
+            return None;
+        }
+        let base = (HHDM + next) as *mut u8;
+        core::ptr::write_bytes(base, 0, 0x1000);
+        Some(next)
+    }
+}
+
+pub fn hhdm() -> u64 {
+    unsafe { HHDM }
+}
+
+unsafe fn table_slot(level_base: u64, index: u64, create: bool) -> Option<*mut u64> {
+    let entry_addr = (level_base + index * 8) as *mut u64;
+    let entry = entry_addr.read_volatile();
+    if entry & PRESENT != 0 {
+        return Some(((entry & PT_ADDR_MASK) + HHDM) as *mut u64);
+    }
+    if !create {
+        return None;
+    }
+    let frame = alloc_frame()?;
+    entry_addr.write_volatile(frame | PRESENT | WRITABLE | USER);
+    Some((frame + HHDM) as *mut u64)
+}
+
+pub fn map(vaddr: u64, paddr: u64, flags: u64) -> bool {
+    unsafe {
+        let pml4 = CR3 + HHDM;
+        let pdpt = match table_slot(pml4, (vaddr >> 39) & 511, true) {
+            Some(t) => t,
+            None => return false,
+        };
+        let pd = match table_slot(pdpt as u64, (vaddr >> 30) & 511, true) {
+            Some(t) => t,
+            None => return false,
+        };
+        let pt = match table_slot(pd as u64, (vaddr >> 21) & 511, true) {
+            Some(t) => t,
+            None => return false,
+        };
+        let pte_addr = (pt as u64 + ((vaddr >> 12) & 511) * 8) as *mut u64;
+        pte_addr.write_volatile(paddr & PT_ADDR_MASK | flags | PRESENT | USER);
+    }
+    true
+}
+
+struct Segment {
+    offset: u64,
+    vaddr: u64,
+    filesz: u64,
+    memsz: u64,
+    flags: u64,
+}
+
+fn segments(image: &[u8]) -> Option<(u64, alloc::vec::Vec<Segment>)> {
+    if image.len() < 64 || image[0..4] != [0x7f, b'E', b'L', b'F'] || image[4] != 2 {
+        return None;
+    }
+    let entry = read_u64(image, 24)?;
+    let phoff = read_u64(image, 32)?;
+    let phentsize = read_u16(image, 54)? as u64;
+    let phnum = read_u16(image, 56)? as u64;
+    let mut list = alloc::vec::Vec::new();
+    for i in 0..phnum {
+        let base = phoff.checked_add(i.checked_mul(phentsize)?)? as usize;
+        if image.len() < base + 56 {
+            return None;
+        }
+        let kind = read_u32(image, base)?;
+        if kind != 1 {
+            continue;
+        }
+        let p_flags = read_u32(image, base + 4)?;
+        let offset = read_u64(image, base + 8)?;
+        let vaddr = read_u64(image, base + 16)?;
+        let filesz = read_u64(image, base + 32)?;
+        let memsz = read_u64(image, base + 40)?;
+        if offset.checked_add(filesz)? as usize > image.len() {
+            return None;
+        }
+        let mut flags = PRESENT | USER;
+        if p_flags & 2 != 0 {
+            flags |= WRITABLE;
+        }
+        if p_flags & 1 == 0 {
+            flags |= NOEXEC;
+        }
+        list.push(Segment {
+            offset,
+            vaddr,
+            filesz,
+            memsz,
+            flags,
+        });
+    }
+    if list.is_empty() {
+        return None;
+    }
+    Some((entry, list))
+}
+
+fn read_u16(image: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes([
+        *image.get(at)?,
+        *image.get(at + 1)?,
+    ]))
+}
+
+fn read_u32(image: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes([
+        *image.get(at)?,
+        *image.get(at + 1)?,
+        *image.get(at + 2)?,
+        *image.get(at + 3)?,
+    ]))
+}
+
+fn read_u64(image: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes([
+        *image.get(at)?,
+        *image.get(at + 1)?,
+        *image.get(at + 2)?,
+        *image.get(at + 3)?,
+        *image.get(at + 4)?,
+        *image.get(at + 5)?,
+        *image.get(at + 6)?,
+        *image.get(at + 7)?,
+    ]))
+}
+
+pub fn load_elf(image: &[u8]) -> Option<u64> {
+    let (entry, list) = segments(image)?;
+    for seg in &list {
+        let start = seg.vaddr & !0xfff;
+        let end = seg.vaddr.checked_add(seg.memsz)?.checked_add(0xfff)? & !0xfff;
+        let mut page = start;
+        while page < end {
+            let frame = alloc_frame()?;
+            let page_end = page + 0x1000;
+            let src_lo = page.saturating_sub(seg.vaddr).min(seg.filesz);
+            let src_hi = page_end
+                .saturating_sub(seg.vaddr)
+                .min(seg.filesz);
+            if src_hi > src_lo {
+                unsafe {
+                    let dst =
+                        (frame + HHDM + (seg.vaddr + src_lo - page)) as *mut u8;
+                    let src = (image.as_ptr() as u64 + seg.offset + src_lo) as *const u8;
+                    core::ptr::copy_nonoverlapping(src, dst, (src_hi - src_lo) as usize);
+                }
+            }
+            if !map(page, frame, seg.flags) {
+                return None;
+            }
+            page = page_end;
+        }
+    }
+    Some(entry)
+}
+
+pub fn map_shared(vaddr: u64, paddr: u64, writable: bool) -> bool {
+    let mut flags = PRESENT | USER | NOEXEC;
+    if writable {
+        flags |= WRITABLE;
+    }
+    map(vaddr, paddr, flags)
+}
+
+pub fn alloc_shared() -> Option<(u64, u64)> {
+    let frame = alloc_frame()?;
+    map_shared(BOARD_ADDR, frame, true);
+    Some((frame, BOARD_ADDR))
+}
+
+pub fn alloc_stack() -> bool {
+    let mut page = match STACK_TOP.checked_sub(STACK_PAGES * 0x1000) {
+        Some(page) => page,
+        None => return false,
+    };
+    for _ in 0..STACK_PAGES {
+        let frame = match alloc_frame() {
+            Some(frame) => frame,
+            None => return false,
+        };
+        if !map_shared(page, frame, true) {
+            return false;
+        }
+        page += 0x1000;
+    }
+    true
+}

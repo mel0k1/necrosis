@@ -45,6 +45,85 @@ pub struct FramebufferRequest {
     pub response: AtomicPtr<FramebufferResponse>,
 }
 
+#[used]
+#[link_section = ".limine_requests"]
+static HHDM_REQUEST: U64Request = U64Request {
+    id: [
+        0xc7b1dd30df4c8b88,
+        0x0a82e883a194f07b,
+        0x48dcf1cb8ad2b852,
+        0x63984e959a98244b,
+    ],
+    revision: 0,
+    response: AtomicPtr::new(ptr::null_mut()),
+};
+
+#[used]
+#[link_section = ".limine_requests"]
+static MEMMAP_REQUEST: MemmapRequest = MemmapRequest {
+    id: [
+        0xc7b1dd30df4c8b88,
+        0x0a82e883a194f07b,
+        0x67cf3d9d378a806f,
+        0xe304acdfc50c3c62,
+    ],
+    revision: 0,
+    response: AtomicPtr::new(ptr::null_mut()),
+};
+
+#[repr(C)]
+struct U64Request {
+    id: [u64; 4],
+    revision: u64,
+    response: AtomicPtr<U64Response>,
+}
+
+#[repr(C)]
+struct U64Response {
+    revision: u64,
+    value: u64,
+}
+
+#[repr(C)]
+struct MemmapRequest {
+    id: [u64; 4],
+    revision: u64,
+    response: AtomicPtr<MemmapResponse>,
+}
+
+#[repr(C)]
+pub struct MemmapResponse {
+    pub revision: u64,
+    pub entry_count: u64,
+    pub entries: *mut *mut MemmapEntry,
+}
+
+#[repr(C)]
+pub struct MemmapEntry {
+    pub base: u64,
+    pub length: u64,
+    pub kind: u64,
+}
+
+pub const MEMMAP_USABLE: u64 = 0;
+
+pub fn hhdm() -> Option<u64> {
+    let response = HHDM_REQUEST.response.load(Ordering::Acquire);
+    if response.is_null() {
+        return None;
+    }
+    unsafe { Some((*response).value) }
+}
+
+pub fn memmap() -> Option<&'static MemmapResponse> {
+    let response = MEMMAP_REQUEST.response.load(Ordering::Acquire);
+    if response.is_null() {
+        console::serial(b"boot: no memmap response\n");
+        return None;
+    }
+    unsafe { Some(&*response) }
+}
+
 #[repr(C)]
 pub struct FramebufferResponse {
     pub revision: u64,
@@ -98,6 +177,14 @@ pub fn framebuffer() -> Option<&'static Framebuffer> {
         }
         Some(&*first)
     }
+}
+
+pub fn framebuffer_revision() -> u64 {
+    let response = FRAMEBUFFER_REQUEST.response.load(Ordering::Acquire);
+    if response.is_null() {
+        return 0;
+    }
+    unsafe { (*response).revision }
 }
 
 pub fn pause() {

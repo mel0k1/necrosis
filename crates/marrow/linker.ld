@@ -29,6 +29,7 @@ SECTIONS
 
     .rodata : {
         *(.rodata .rodata.*)
+        KEEP(*(.got .got.*))
     } :rodata
 
     . = ALIGN(4096);
@@ -45,6 +46,5 @@ SECTIONS
     /DISCARD/ : {
         *(.eh_frame*)
         *(.note .note.*)
-        *(.got .got.*)
     }
 }

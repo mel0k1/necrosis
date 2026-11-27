@@ -8,5 +8,4 @@ rustflags = [
     "-C", "link-arg=max-page-size=4096",
     "-C", "link-arg=-z",
     "-C", "link-arg=noexecstack",
-    "-C", "link-arg=-Tcrates/marrow/linker.ld",
 ]
