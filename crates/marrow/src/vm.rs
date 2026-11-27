@@ -9,6 +9,8 @@ const PT_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 
 pub const BOARD_ADDR: u64 = 0x3000_0000;
 pub const BOARD2_ADDR: u64 = 0x3100_0000;
+pub const OSSUARY_ADDR: u64 = 0x3200_0000;
+pub const OSSUARY_PAGES: u64 = 16;
 pub const STACK_TOP: u64 = 0x7000_0000;
 pub const STACK2_TOP: u64 = 0x6000_0000;
 pub const STACK_PAGES: u64 = 8;
@@ -116,6 +118,7 @@ pub fn map(vaddr: u64, paddr: u64, flags: u64) -> bool {
         };
         let pte_addr = (pt as u64 + ((vaddr >> 12) & 511) * 8) as *mut u64;
         pte_addr.write_volatile(paddr & PT_ADDR_MASK | flags | PRESENT | USER);
+        core::arch::asm!("invlpg [{addr}]", addr = in(reg) vaddr, options(nostack, preserves_flags));
     }
     true
 }
@@ -248,12 +251,9 @@ pub fn alloc_board(addr: u64) -> Option<u64> {
     Some(frame)
 }
 
-pub fn alloc_stack_at(top: u64) -> bool {
-    let mut page = match top.checked_sub(STACK_PAGES * 0x1000) {
-        Some(page) => page,
-        None => return false,
-    };
-    for _ in 0..STACK_PAGES {
+pub fn alloc_region(addr: u64, pages: u64) -> bool {
+    let mut page = addr;
+    for _ in 0..pages {
         let frame = match alloc_frame() {
             Some(frame) => frame,
             None => return false,
@@ -264,4 +264,11 @@ pub fn alloc_stack_at(top: u64) -> bool {
         page += 0x1000;
     }
     true
+}
+
+pub fn alloc_stack_at(top: u64) -> bool {
+    match top.checked_sub(STACK_PAGES * 0x1000) {
+        Some(page) => alloc_region(page, STACK_PAGES),
+        None => false,
+    }
 }

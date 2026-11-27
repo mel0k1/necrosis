@@ -22,13 +22,17 @@ mod vm;
 
 static SEXTON: &[u8] = include_bytes!(env!("SEXTON_BIN_PATH"));
 static PHANTOM: &[u8] = include_bytes!(env!("PHANTOM_BIN_PATH"));
+static OSSUARY: &[u8] = include_bytes!(env!("OSSUARY_BIN_PATH"));
 static STEP: AtomicU64 = AtomicU64::new(1);
 static BOARD_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD2_FRAME: AtomicU64 = AtomicU64::new(0);
 static MODE: AtomicU64 = AtomicU64::new(0);
+static OSSUARY_STEP: AtomicU64 = AtomicU64::new(1);
+static mut OSSUARY_SCORE_A: [u8; 20] = [0; 20];
 
 const MODE_SEXTON: u64 = 0;
-const MODE_PHANTOM: u64 = 1;
+const MODE_OSSUARY: u64 = 1;
+const MODE_PHANTOM: u64 = 2;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -38,7 +42,7 @@ pub extern "C" fn _start() -> ! {
         console::attach(framebuffer, boot::framebuffer_revision());
         attached = true;
     }
-    console::write(b"necrosis 0.4.0 x86_64\n");
+    console::write(b"necrosis 0.5.0 x86_64\n");
     console::write(b"requiem: the corpse breathes on its own\n");
     if !attached {
         console::write(b"no screen, the seance goes on voices only\n");
@@ -110,8 +114,10 @@ fn board_ref() -> Option<&'static Board> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn session_step() -> u64 {
-    if MODE.load(Ordering::Acquire) == MODE_PHANTOM {
-        return phantom_step();
+    match MODE.load(Ordering::Acquire) {
+        MODE_OSSUARY => return ossuary_step(),
+        MODE_PHANTOM => return phantom_step(),
+        _ => {}
     }
     let board = match board_ref() {
         Some(board) => board,
@@ -186,7 +192,7 @@ pub extern "C" fn session_step() -> u64 {
         }
         (5, Message::Clunk { .. }) => {
             console::write(b"seance: the gravekeeper answered\n");
-            return summon_phantom();
+            return summon_ossuary();
         }
         (_, Message::Error { text }) => {
             console::write(b"seance: ");
@@ -200,6 +206,176 @@ pub extern "C" fn session_step() -> u64 {
         }
     }
     0
+}
+
+const OSSUARY_BLOCK_A: &[u8] = b"requiem: the corpse breathes on its own";
+const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 0.5";
+
+fn write_score_hex(score: &[u8; 20]) {
+    let hex = seance::venti::score_hex(score);
+    console::write(&hex);
+}
+
+fn ossuary_score_of(frame: &seance::venti::VentiFrame) -> [u8; 20] {
+    let mut score = [0u8; 20];
+    score.copy_from_slice(&frame.score);
+    score
+}
+
+fn ossuary_step() -> u64 {
+    let board = match board2_ref() {
+        Some(board) => board,
+        None => return 0,
+    };
+    let bytes = match board.peek(&board.rsp) {
+        Some(bytes) => bytes.to_vec(),
+        None => return 0,
+    };
+    board.take(&board.rsp);
+    let reply = match seance::venti::decode_venti(&bytes) {
+        Some(reply) => reply,
+        None => {
+            console::serial(b"ossuary: the keeper spoke nonsense\n");
+            boot::halt();
+        }
+    };
+    if reply.op & seance::venti::REPLY_FLAG == 0 {
+        console::serial(b"ossuary: the keeper did not reply\n");
+        boot::halt();
+    }
+    let step = OSSUARY_STEP.load(Ordering::Acquire);
+    match step {
+        1 => {
+            let score = ossuary_score_of(&reply);
+            console::write(b"ossuary: grave ");
+            write_score_hex(&score);
+            console::write(b"\n");
+            unsafe {
+                core::ptr::addr_of_mut!(OSSUARY_SCORE_A)
+                    .as_mut()
+                    .unwrap()
+                    .copy_from_slice(&score);
+            }
+            let ask = seance::venti::encode_venti(
+                seance::venti::VR_WRITE,
+                seance::venti::VT_DATA,
+                &[0; 20],
+                OSSUARY_BLOCK_A,
+            );
+            if !board.post(&board.req, &ask) {
+                console::serial(b"ouija: the second body would not land\n");
+                boot::halt();
+            }
+            OSSUARY_STEP.store(2, Ordering::Relaxed);
+        }
+        2 => {
+            let score = ossuary_score_of(&reply);
+            let buried = unsafe { core::ptr::addr_of!(OSSUARY_SCORE_A).as_ref().unwrap() };
+            if score != *buried {
+                console::write(b"ossuary: two graves for one body, the vault lies\n");
+                boot::halt();
+            }
+            console::write(b"ossuary: the same body, the same grave\n");
+            let ask = seance::venti::encode_venti(
+                seance::venti::VR_WRITE,
+                seance::venti::VT_DATA,
+                &[0; 20],
+                OSSUARY_BLOCK_B,
+            );
+            if !board.post(&board.req, &ask) {
+                console::serial(b"ouija: the second corpse would not land\n");
+                boot::halt();
+            }
+            OSSUARY_STEP.store(3, Ordering::Relaxed);
+        }
+        3 => {
+            console::write(b"ossuary: a second grave for the second corpse\n");
+            let mut score = [0u8; 20];
+            unsafe {
+                score.copy_from_slice(core::ptr::addr_of!(OSSUARY_SCORE_A).as_ref().unwrap());
+            }
+            let ask = seance::venti::encode_venti(
+                seance::venti::VR_READ,
+                seance::venti::VT_DATA,
+                &score,
+                &[],
+            );
+            if !board.post(&board.req, &ask) {
+                console::serial(b"ouija: the exhume would not land\n");
+                boot::halt();
+            }
+            OSSUARY_STEP.store(4, Ordering::Relaxed);
+        }
+        4 => {
+            if reply.data != OSSUARY_BLOCK_A {
+                console::write(b"ossuary: the corpse came back wrong\n");
+                boot::halt();
+            }
+            console::write(b"ossuary: the corpse returned as it was buried\n");
+            let ask = seance::venti::encode_venti(
+                seance::venti::VR_SYNC,
+                seance::venti::VT_DATA,
+                &reply.score,
+                &[],
+            );
+            if !board.post(&board.req, &ask) {
+                console::serial(b"ouija: the seal would not land\n");
+                boot::halt();
+            }
+            OSSUARY_STEP.store(5, Ordering::Relaxed);
+        }
+        5 => {
+            console::write(b"ossuary: the vault is sealed, 3 bodies in 2 graves\n");
+            return summon_phantom();
+        }
+        _ => {}
+    }
+    0
+}
+
+fn summon_ossuary() -> u64 {
+    let frame_phys = match vm::alloc_board(vm::BOARD2_ADDR) {
+        Some(frame) => frame,
+        None => {
+            console::serial(b"ouija: no page for the second board\n");
+            boot::halt();
+        }
+    };
+    BOARD2_FRAME.store(frame_phys, Ordering::Release);
+    unsafe {
+        (*((frame_phys + vm::hhdm()) as *mut Board)).init();
+    }
+    if !vm::alloc_region(vm::OSSUARY_ADDR, vm::OSSUARY_PAGES) {
+        console::serial(b"ossuary: no ground for the vault\n");
+        boot::halt();
+    }
+    let entry = match vm::load_elf(OSSUARY) {
+        Some(entry) => entry,
+        None => {
+            console::serial(b"ossuary: unreadable corpse\n");
+            boot::halt();
+        }
+    };
+    if !vm::alloc_stack_at(vm::STACK2_TOP) {
+        console::serial(b"ossuary: no stack to rise on\n");
+        boot::halt();
+    }
+    MODE.store(MODE_OSSUARY, Ordering::Release);
+    console::write(b"seance: calling the ossuary keeper\n");
+    let ask = seance::venti::encode_venti(
+        seance::venti::VR_WRITE,
+        seance::venti::VT_DATA,
+        &[0; 20],
+        OSSUARY_BLOCK_A,
+    );
+    {
+        let board = board2_ref().unwrap();
+        if !board.post(&board.req, &ask) {
+            console::serial(b"ouija: the first body would not land\n");
+            boot::halt();
+        }
+    }
+    cpu::request_switch(entry, vm::STACK2_TOP, 0x2, vm::OSSUARY_ADDR)
 }
 
 fn phantom_step() -> u64 {
@@ -219,14 +395,7 @@ fn phantom_step() -> u64 {
 }
 
 fn summon_phantom() -> u64 {
-    let frame_phys = match vm::alloc_board(vm::BOARD2_ADDR) {
-        Some(frame) => frame,
-        None => {
-            console::serial(b"ouija: no page for the second board\n");
-            boot::halt();
-        }
-    };
-    BOARD2_FRAME.store(frame_phys, Ordering::Release);
+    let frame_phys = BOARD2_FRAME.load(Ordering::Acquire);
     unsafe {
         (*((frame_phys + vm::hhdm()) as *mut Board)).init();
     }
