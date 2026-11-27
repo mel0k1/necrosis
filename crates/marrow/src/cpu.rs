@@ -1,4 +1,5 @@
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 const KERNEL_CODE: u16 = 0x08;
 const KERNEL_DATA: u16 = 0x10;
@@ -196,6 +197,39 @@ extern "C" fn fault_halt() -> ! {
     crate::boot::halt();
 }
 
+#[repr(C)]
+pub struct SwitchFrame {
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+static mut SWITCH_FRAME: SwitchFrame = SwitchFrame {
+    rip: 0,
+    cs: 0,
+    rflags: 0,
+    rsp: 0,
+    ss: 0,
+};
+
+#[unsafe(no_mangle)]
+pub static SWITCH_ARG: AtomicU64 = AtomicU64::new(0);
+
+pub fn request_switch(entry: u64, stack_top: u64, rflags: u64, arg: u64) -> u64 {
+    unsafe {
+        let frame = core::ptr::addr_of_mut!(SWITCH_FRAME).as_mut().unwrap();
+        frame.rip = entry;
+        frame.cs = USER_CODE as u64;
+        frame.rflags = rflags;
+        frame.rsp = stack_top;
+        frame.ss = USER_DATA as u64;
+    }
+    SWITCH_ARG.store(arg, Ordering::Relaxed);
+    core::ptr::addr_of!(SWITCH_FRAME) as u64
+}
+
 #[unsafe(naked)]
 extern "C" fn seance_gate() {
     unsafe {
@@ -210,6 +244,19 @@ extern "C" fn seance_gate() {
             "push r10",
             "push r11",
             "call session_step",
+            "test rax, rax",
+            "je 3f",
+            "mov rdx, [rax]",
+            "mov [rsp + 72], rdx",
+            "mov rdx, [rax + 8]",
+            "mov [rsp + 80], rdx",
+            "mov rdx, [rax + 16]",
+            "mov [rsp + 88], rdx",
+            "mov rdx, [rax + 24]",
+            "mov [rsp + 96], rdx",
+            "mov rdx, [rax + 32]",
+            "mov [rsp + 104], rdx",
+            "3:",
             "pop r11",
             "pop r10",
             "pop r9",
@@ -219,6 +266,11 @@ extern "C" fn seance_gate() {
             "pop rdx",
             "pop rcx",
             "pop rax",
+            "cmp qword ptr [rip + SWITCH_ARG], 0",
+            "je 4f",
+            "mov rdi, [rip + SWITCH_ARG]",
+            "mov qword ptr [rip + SWITCH_ARG], 0",
+            "4:",
             "iretq"
         )
     }

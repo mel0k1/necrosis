@@ -21,8 +21,14 @@ mod sched;
 mod vm;
 
 static SEXTON: &[u8] = include_bytes!(env!("SEXTON_BIN_PATH"));
+static PHANTOM: &[u8] = include_bytes!(env!("PHANTOM_BIN_PATH"));
 static STEP: AtomicU64 = AtomicU64::new(1);
 static BOARD_FRAME: AtomicU64 = AtomicU64::new(0);
+static BOARD2_FRAME: AtomicU64 = AtomicU64::new(0);
+static MODE: AtomicU64 = AtomicU64::new(0);
+
+const MODE_SEXTON: u64 = 0;
+const MODE_PHANTOM: u64 = 1;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -32,15 +38,15 @@ pub extern "C" fn _start() -> ! {
         console::attach(framebuffer, boot::framebuffer_revision());
         attached = true;
     }
-    console::write(b"necrosis 0.3.0 x86_64\n");
+    console::write(b"necrosis 0.4.0 x86_64\n");
     console::write(b"requiem: the corpse breathes on its own\n");
     if !attached {
         console::write(b"no screen, the seance goes on voices only\n");
     }
     vm::init();
     cpu::init();
-    let shared = match vm::alloc_shared() {
-        Some(shared) => shared,
+    let shared = match vm::alloc_board(vm::BOARD_ADDR) {
+        Some(frame) => (frame, vm::BOARD_ADDR),
         None => {
             console::serial(b"ouija: no page for the board\n");
             boot::halt();
@@ -59,7 +65,7 @@ pub extern "C" fn _start() -> ! {
             boot::halt();
         }
     };
-    if !vm::alloc_stack() {
+    if !vm::alloc_stack_at(vm::STACK_TOP) {
         console::serial(b"sexton: no stack to rise on\n");
         boot::halt();
     }
@@ -86,6 +92,14 @@ pub extern "C" fn _start() -> ! {
     cpu::enter_user(entry, vm::STACK_TOP, vm::BOARD_ADDR);
 }
 
+fn board2_ref() -> Option<&'static Board> {
+    let frame_phys = BOARD2_FRAME.load(Ordering::Acquire);
+    if frame_phys == 0 {
+        return None;
+    }
+    Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
+}
+
 fn board_ref() -> Option<&'static Board> {
     let frame_phys = BOARD_FRAME.load(Ordering::Acquire);
     if frame_phys == 0 {
@@ -95,14 +109,17 @@ fn board_ref() -> Option<&'static Board> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn session_step() {
+pub extern "C" fn session_step() -> u64 {
+    if MODE.load(Ordering::Acquire) == MODE_PHANTOM {
+        return phantom_step();
+    }
     let board = match board_ref() {
         Some(board) => board,
-        None => return,
+        None => return 0,
     };
     let bytes = match board.peek(&board.rsp) {
         Some(bytes) => bytes.to_vec(),
-        None => return,
+        None => return 0,
     };
     board.take(&board.rsp);
     let reply = match decode_reply_tagged(&bytes) {
@@ -169,7 +186,7 @@ pub extern "C" fn session_step() {
         }
         (5, Message::Clunk { .. }) => {
             console::write(b"seance: the gravekeeper answered\n");
-            boot::halt();
+            return summon_phantom();
         }
         (_, Message::Error { text }) => {
             console::write(b"seance: ");
@@ -182,6 +199,51 @@ pub extern "C" fn session_step() {
             boot::halt();
         }
     }
+    0
+}
+
+fn phantom_step() -> u64 {
+    let board = match board2_ref() {
+        Some(board) => board,
+        None => return 0,
+    };
+    let frame = match board.peek(&board.rsp) {
+        Some(frame) => frame.to_vec(),
+        None => return 0,
+    };
+    board.take(&board.rsp);
+    if !frame.is_empty() {
+        console::write(&frame);
+    }
+    0
+}
+
+fn summon_phantom() -> u64 {
+    let frame_phys = match vm::alloc_board(vm::BOARD2_ADDR) {
+        Some(frame) => frame,
+        None => {
+            console::serial(b"ouija: no page for the second board\n");
+            boot::halt();
+        }
+    };
+    BOARD2_FRAME.store(frame_phys, Ordering::Release);
+    unsafe {
+        (*((frame_phys + vm::hhdm()) as *mut Board)).init();
+    }
+    let entry = match vm::load_elf(PHANTOM) {
+        Some(entry) => entry,
+        None => {
+            console::serial(b"phantom: unreadable corpse\n");
+            boot::halt();
+        }
+    };
+    if !vm::alloc_stack_at(vm::STACK2_TOP) {
+        console::serial(b"phantom: no stack to rise on\n");
+        boot::halt();
+    }
+    MODE.store(MODE_PHANTOM, Ordering::Release);
+    console::write(b"phantom: listening to the keys\n");
+    cpu::request_switch(entry, vm::STACK2_TOP, 0x3002, vm::BOARD2_ADDR)
 }
 
 fn ask(board: &Board, tag: u16, msg: &Message) {

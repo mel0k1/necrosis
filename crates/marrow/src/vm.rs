@@ -8,7 +8,9 @@ const NOEXEC: u64 = 1 << 63;
 const PT_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 
 pub const BOARD_ADDR: u64 = 0x3000_0000;
+pub const BOARD2_ADDR: u64 = 0x3100_0000;
 pub const STACK_TOP: u64 = 0x7000_0000;
+pub const STACK2_TOP: u64 = 0x6000_0000;
 pub const STACK_PAGES: u64 = 8;
 
 static mut BUMP_TOP: u64 = 0;
@@ -240,14 +242,14 @@ pub fn map_shared(vaddr: u64, paddr: u64, writable: bool) -> bool {
     map(vaddr, paddr, flags)
 }
 
-pub fn alloc_shared() -> Option<(u64, u64)> {
+pub fn alloc_board(addr: u64) -> Option<u64> {
     let frame = alloc_frame()?;
-    map_shared(BOARD_ADDR, frame, true);
-    Some((frame, BOARD_ADDR))
+    map_shared(addr, frame, true);
+    Some(frame)
 }
 
-pub fn alloc_stack() -> bool {
-    let mut page = match STACK_TOP.checked_sub(STACK_PAGES * 0x1000) {
+pub fn alloc_stack_at(top: u64) -> bool {
+    let mut page = match top.checked_sub(STACK_PAGES * 0x1000) {
         Some(page) => page,
         None => return false,
     };
