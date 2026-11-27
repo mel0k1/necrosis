@@ -2,11 +2,14 @@
 
 extern crate alloc;
 
+pub mod transport;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const VERSION_9P: &str = "9P2000";
 
+const T_ERROR: u8 = 107;
 const T_VERSION: u8 = 100;
 const T_ATTACH: u8 = 104;
 const T_WALK: u8 = 110;
@@ -19,6 +22,9 @@ pub enum Message {
     Version {
         msize: u32,
         version: String,
+    },
+    Error {
+        text: String,
     },
     Attach {
         fid: u32,
@@ -35,6 +41,9 @@ pub enum Message {
         fid: u32,
         offset: u64,
         count: u32,
+    },
+    ReadReply {
+        data: Vec<u8>,
     },
     Write {
         fid: u32,
@@ -53,6 +62,10 @@ pub fn encode(msg: &Message) -> Vec<u8> {
             put_u8(&mut out, T_VERSION);
             put_u32(&mut out, *msize);
             put_str(&mut out, version);
+        }
+        Message::Error { text } => {
+            put_u8(&mut out, T_ERROR);
+            put_str(&mut out, text);
         }
         Message::Attach {
             fid,
@@ -81,6 +94,11 @@ pub fn encode(msg: &Message) -> Vec<u8> {
             put_u64(&mut out, *offset);
             put_u32(&mut out, *count);
         }
+        Message::ReadReply { data } => {
+            put_u8(&mut out, T_READ);
+            put_u32(&mut out, data.len() as u32);
+            out.extend_from_slice(data);
+        }
         Message::Write { fid, offset, data } => {
             put_u8(&mut out, T_WRITE);
             put_u32(&mut out, *fid);
@@ -98,11 +116,89 @@ pub fn encode(msg: &Message) -> Vec<u8> {
 
 pub fn decode(data: &[u8]) -> Option<Message> {
     let mut r = Reader { data, pos: 0 };
-    let msg = match r.u8()? {
+    let kind = r.u8()?;
+    let msg = parse(kind, &mut r, Mode::Request)?;
+    if r.pos != data.len() {
+        return None;
+    }
+    Some(msg)
+}
+
+pub fn encode_tagged(tag: u16, msg: &Message) -> Vec<u8> {
+    let body = encode(msg);
+    let mut out = Vec::with_capacity(body.len() + 2);
+    out.push(body[0]);
+    put_u16(&mut out, tag);
+    out.extend_from_slice(&body[1..]);
+    out
+}
+
+pub fn decode_tagged(data: &[u8]) -> Option<(u16, Message)> {
+    let mut r = Reader { data, pos: 0 };
+    let kind = r.u8()?;
+    let tag = r.u16()?;
+    let msg = parse(kind, &mut r, Mode::Request)?;
+    if r.pos != data.len() {
+        return None;
+    }
+    Some((tag, msg))
+}
+
+pub fn decode_request(data: &[u8]) -> Option<Message> {
+    let mut r = Reader { data, pos: 0 };
+    let kind = r.u8()?;
+    let msg = parse(kind, &mut r, Mode::Request)?;
+    if r.pos != data.len() {
+        return None;
+    }
+    Some(msg)
+}
+
+pub fn decode_request_tagged(data: &[u8]) -> Option<(u16, Message)> {
+    let mut r = Reader { data, pos: 0 };
+    let kind = r.u8()?;
+    let tag = r.u16()?;
+    let msg = parse(kind, &mut r, Mode::Request)?;
+    if r.pos != data.len() {
+        return None;
+    }
+    Some((tag, msg))
+}
+
+pub fn decode_reply(data: &[u8]) -> Option<Message> {
+    let mut r = Reader { data, pos: 0 };
+    let kind = r.u8()?;
+    let msg = parse(kind, &mut r, Mode::Reply)?;
+    if r.pos != data.len() {
+        return None;
+    }
+    Some(msg)
+}
+
+pub fn decode_reply_tagged(data: &[u8]) -> Option<(u16, Message)> {
+    let mut r = Reader { data, pos: 0 };
+    let kind = r.u8()?;
+    let tag = r.u16()?;
+    let msg = parse(kind, &mut r, Mode::Reply)?;
+    if r.pos != data.len() {
+        return None;
+    }
+    Some((tag, msg))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Request,
+    Reply,
+}
+
+fn parse(kind: u8, r: &mut Reader, mode: Mode) -> Option<Message> {
+    let msg = match kind {
         T_VERSION => Message::Version {
             msize: r.u32()?,
             version: r.str()?,
         },
+        T_ERROR => Message::Error { text: r.str()? },
         T_ATTACH => Message::Attach {
             fid: r.u32()?,
             afid: r.u32()?,
@@ -119,10 +215,18 @@ pub fn decode(data: &[u8]) -> Option<Message> {
             }
             Message::Walk { fid, newfid, path }
         }
-        T_READ => Message::Read {
-            fid: r.u32()?,
-            offset: r.u64()?,
-            count: r.u32()?,
+        T_READ => match mode {
+            Mode::Request => Message::Read {
+                fid: r.u32()?,
+                offset: r.u64()?,
+                count: r.u32()?,
+            },
+            Mode::Reply => {
+                let n = r.u32()?;
+                Message::ReadReply {
+                    data: r.bytes(n as usize)?.to_vec(),
+                }
+            }
         },
         T_WRITE => {
             let fid = r.u32()?;
@@ -138,9 +242,6 @@ pub fn decode(data: &[u8]) -> Option<Message> {
         T_CLUNK => Message::Clunk { fid: r.u32()? },
         _ => return None,
     };
-    if r.pos != data.len() {
-        return None;
-    }
     Some(msg)
 }
 
@@ -217,11 +318,23 @@ mod tests {
         assert_eq!(decode(&bytes), Some(msg));
     }
 
+    fn tagged_roundtrip(tag: u16, msg: Message) {
+        let bytes = encode_tagged(tag, &msg);
+        assert_eq!(decode_tagged(&bytes), Some((tag, msg)));
+    }
+
     #[test]
     fn version_roundtrip() {
         roundtrip(Message::Version {
             msize: 8192,
             version: String::from(VERSION_9P),
+        });
+    }
+
+    #[test]
+    fn error_roundtrip() {
+        roundtrip(Message::Error {
+            text: String::from("the grave is silent"),
         });
     }
 
@@ -254,6 +367,47 @@ mod tests {
     }
 
     #[test]
+    fn read_reply_roundtrip() {
+        let bytes = encode(&Message::ReadReply {
+            data: b"the corpse breathes on its own".to_vec(),
+        });
+        assert_eq!(
+            decode_reply(&bytes),
+            Some(Message::ReadReply {
+                data: b"the corpse breathes on its own".to_vec()
+            })
+        );
+    }
+
+    #[test]
+    fn request_reply_directions_are_strict() {
+        let req = encode_tagged(
+            5,
+            &Message::Read {
+                fid: 2,
+                offset: 0,
+                count: 200,
+            },
+        );
+        assert_eq!(
+            decode_request_tagged(&req),
+            Some((
+                5,
+                Message::Read {
+                    fid: 2,
+                    offset: 0,
+                    count: 200
+                }
+            ))
+        );
+        let rep = encode_tagged(5, &Message::ReadReply { data: vec![7; 12] });
+        assert_eq!(
+            decode_reply_tagged(&rep),
+            Some((5, Message::ReadReply { data: vec![7; 12] }))
+        );
+    }
+
+    #[test]
     fn write_roundtrip() {
         roundtrip(Message::Write {
             fid: 4,
@@ -268,6 +422,24 @@ mod tests {
     }
 
     #[test]
+    fn tagged_version_roundtrip() {
+        tagged_roundtrip(
+            7,
+            Message::Version {
+                msize: 448,
+                version: String::from(VERSION_9P),
+            },
+        );
+    }
+
+    #[test]
+    fn tagged_read_reply_roundtrip() {
+        let msg = Message::ReadReply { data: vec![9; 200] };
+        let bytes = encode_tagged(9, &msg);
+        assert_eq!(decode_reply_tagged(&bytes), Some((9, msg)));
+    }
+
+    #[test]
     fn truncated_input_fails() {
         let bytes = encode(&Message::Clunk { fid: 7 });
         assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
@@ -276,5 +448,49 @@ mod tests {
     #[test]
     fn unknown_type_fails() {
         assert_eq!(decode(&[255]), None);
+    }
+
+    #[test]
+    fn board_moves_frames_both_ways() {
+        let mut place = [0u8; 4096];
+        let board: &mut transport::Board = unsafe { &mut *(place.as_mut_ptr() as *mut _) };
+        board.init();
+        assert!(board.prove());
+        let frame = encode_tagged(3, &Message::Clunk { fid: 2 });
+        for _ in 0..transport::SLOT_COUNT {
+            assert!(board.post(&board.req, &frame));
+        }
+        assert!(board.post(&board.req, &frame) == false);
+        let seen = board.peek(&board.req).unwrap().to_vec();
+        assert_eq!(decode_tagged(&seen), Some((3, Message::Clunk { fid: 2 })));
+        board.take(&board.req);
+        for _ in 1..transport::SLOT_COUNT {
+            board.take(&board.req);
+        }
+        assert!(board.peek(&board.req).is_none());
+        let reply = encode_tagged(3, &Message::Error {
+            text: String::from("hush"),
+        });
+        assert!(board.post(&board.rsp, &reply));
+        let seen = board.peek(&board.rsp).unwrap().to_vec();
+        assert_eq!(
+            decode_tagged(&seen),
+            Some((
+                3,
+                Message::Error {
+                    text: String::from("hush")
+                }
+            ))
+        );
+        board.take(&board.rsp);
+    }
+
+    #[test]
+    fn board_refuses_oversized_frames() {
+        let mut place = [0u8; 4096];
+        let board: &mut transport::Board = unsafe { &mut *(place.as_mut_ptr() as *mut _) };
+        board.init();
+        let big = vec![0u8; transport::MAX_MSG + 1];
+        assert!(board.post(&board.req, &big) == false);
     }
 }
