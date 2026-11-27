@@ -11,7 +11,9 @@ Necrosis собрана из органов open-source операционных
 | Имя | Роль | Донор | Статус |
 | --- | --- | --- | --- |
 | Marrow | ядро, планировщик, память | MINIX 1, EROS | в работе |
-| Seance | связь между частями по протоколу 9P | Plan 9 | в работе |
+| Seance | кодек и транспорт 9P | Plan 9 | в работе |
+| Ouija | доска-сеанс: два кольца 9P в общей странице | Plan 9, Mach | в работе |
+| Sexton | первый сервер в кольце 3, держит кладбищенское дерево | пока никто | в работе |
 | Phantom | драйверы в пользовательском пространстве | AtheOS, Syllable, VSTa | морг |
 | Requiem | загрузка через Limine | Research Unix v6 | в работе |
 | Ossuary | хранилище с дедупликацией | Plan 9 (Venti) | морг |
@@ -36,26 +38,28 @@ Necrosis собрана из органов open-source операционных
 
 ```
 rustup target add x86_64-unknown-none
-cargo build -p marrow --target x86_64-unknown-none
 cargo test -p seance
 python3 tools/vulture/vulture.py
 tools/requiem/forge.sh
 tools/requiem/summon.sh
 ```
 
-Marrow собирается в ELF по адресу 0xffffffff80000000, Requiem собирает necrosis.iso на Limine 12, BIOS и UEFI, и прошивает BIOS-загрузчик прямо в образ. summon поднимает образ в qemu. На экране честный текст шрифтом из TempleOS, то же самое идёт в COM1 для тех, кто слушает серийный порт. Vulture читает donors.toml и проверяет лицензии.
+Всё 64-битное: marrow собирается в ELF64 под x86_64 и живёт в long mode, CI проверяет класс ELF. forge.sh собирает sexton, вшивает его в marrow как вложенный образ и собирает necrosis.iso на Limine 12, BIOS и UEFI, прошивая BIOS-загрузчик прямо в образ. summon поднимает образ в qemu.
+
+Marrow поднимает sexton в кольце 3 и ведёт с ним сеанс 9P2000 через ouija — общую страницу с двумя SPSC-кольцами. На экране видно разговор: version, attach, walk, эпитафия, clunk. Текст рисуется шрифтом из TempleOS с масштабом 2; если панель смонтирована с поворотом, console читает upright_rotation у Limine и рисует с поправкой, так что текст не лежит вверх ногами. То же самое идёт в COM1. Vulture читает donors.toml и проверяет лицензии.
 
 ## ci
 
 ![ci](https://github.com/mel0k1/necrosis/actions/workflows/ci.yml/badge.svg)
 
-Четыре проверки: сборка ядра, тесты кодека, аудит лицензий, сборка загрузочного образа. По тегу requiem-* образ дополнительно прикрепляется к релизу. Если какая-то краснеет, в морге что-то прогнило.
+Пять проверок: сборка ядра и тесты кодека, аудит лицензий, сборка загрузочного образа, и загрузка образа в qemu с прослушиванием сеанса: CI ждёт ответа могильщика из кольца 3. Ядро проверяется на класс ELF64. По тегу requiem-* образ дополнительно прикрепляется к релизу. Если какая-то краснеет, в морге что-то прогнило.
 
 ## структура
 
 ```
 crates/marrow    ядро на Rust
-crates/seance    кодек 9P
+crates/seance    кодек 9P и доска ouija
+crates/sexton    первый сервер в кольце 3
 tools/requiem    сборка necrosis.iso через Limine
 tools/vulture    аудит морга
 donors.toml      учёт трупов
