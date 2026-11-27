@@ -66,16 +66,36 @@ jobs:
           targets: x86_64-unknown-none
       - run: sudo apt-get update && sudo apt-get install -y xorriso qemu-system-x86
       - run: tools/requiem/forge.sh
-      - name: boot the iso and listen to the seance
+      - name: boot the iso, listen to the seance, type at the driver
         run: |
-          timeout 20 qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
-            -display none -serial file:serial.log -no-reboot -net none || true
+          qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
+            -display none -serial file:serial.log -no-reboot -net none \
+            -qmp unix:qmp.sock,server,nowait &
+          QPID=$!
+          sleep 8
+          python3 -c 'import json, socket
+          s = socket.socket(socket.AF_UNIX)
+          s.connect("qmp.sock")
+          f = s.makefile("rw")
+          f.readline()
+          f.write(json.dumps({"execute": "qmp_capabilities"}) + "\n")
+          f.flush()
+          f.readline()
+          events = []
+          for name in "morgue":
+              events.append({"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": name}}})
+              events.append({"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": name}}})
+          f.write(json.dumps({"execute": "input-send-event", "arguments": {"events": events}}) + "\n")
+          f.flush()
+          f.readline()
+          sleep 2
+          kill $QPID || true
           cat serial.log
-          grep -q "necrosis 0.3.0 x86_64" serial.log
-          grep -q "seance: 9P2000" serial.log
-          grep -q "the corpse breathes on its own" serial.log
+          grep -q "necrosis 0.4.0 x86_64" serial.log
           grep -q "seance: the gravekeeper answered" serial.log
-          echo "sexton answered from ring 3 over the ouija board"
+          grep -q "phantom: listening to the keys" serial.log
+          grep -q "morgue" serial.log
+          echo "phantom typed morgue from ring 3"
 
   requiem-release:
     if: startsWith(github.ref, 'refs/tags/requiem-')
