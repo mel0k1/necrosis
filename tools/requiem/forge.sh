@@ -8,7 +8,9 @@ BUILD=build
 ISO_ROOT=$BUILD/iso_root
 mkdir -p "$ISO_ROOT/boot/limine" "$ISO_ROOT/EFI/BOOT" "$BUILD/limine"
 
-cargo build -p marrow --release --target x86_64-unknown-none
+cargo build -p sexton --release --target x86_64-unknown-none
+cp target/x86_64-unknown-none/release/sexton "$BUILD/sexton.elf"
+SEXTON_BIN="$BUILD/sexton.elf" cargo build -p marrow --release --target x86_64-unknown-none
 cp target/x86_64-unknown-none/release/marrow "$ISO_ROOT/boot/kernel"
 cp tools/requiem/limine.conf "$ISO_ROOT/boot/limine/limine.conf"
 

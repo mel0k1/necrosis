@@ -28,7 +28,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-none
-      - run: cargo build -p marrow --target x86_64-unknown-none
+      - run: cargo build -p sexton --release --target x86_64-unknown-none
+      - run: |
+          mkdir -p build
+          cp target/x86_64-unknown-none/release/sexton build/sexton.elf
+          SEXTON_BIN=build/sexton.elf cargo build -p marrow --release --target x86_64-unknown-none
+      - name: the kernel must be a 64-bit elf
+        run: |
+          python3 - <<'PY'
+          data = open('target/x86_64-unknown-none/release/marrow', 'rb').read(20)
+          assert data[0:4] == b'\x7fELF', 'not an ELF'
+          assert data[4] == 2, 'kernel must be ELF64'
+          assert data[5] == 1, 'kernel must be little-endian'
+          print('marrow: ELF64 x86-64 confirmed')
+          PY
 
   requiem:
     runs-on: ubuntu-latest
@@ -41,8 +54,28 @@ jobs:
       - run: tools/requiem/forge.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: necrosis-requiem-0.2-iso
+          name: necrosis-requiem-0.3-iso
           path: necrosis.iso
+
+  summons:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - run: sudo apt-get update && sudo apt-get install -y xorriso qemu-system-x86
+      - run: tools/requiem/forge.sh
+      - name: boot the iso and listen to the seance
+        run: |
+          timeout 20 qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
+            -display none -serial file:serial.log -no-reboot -net none || true
+          cat serial.log
+          grep -q "necrosis 0.3.0 x86_64" serial.log
+          grep -q "seance: 9P2000" serial.log
+          grep -q "the corpse breathes on its own" serial.log
+          grep -q "seance: the gravekeeper answered" serial.log
+          echo "sexton answered from ring 3 over the ouija board"
 
   requiem-release:
     if: startsWith(github.ref, 'refs/tags/requiem-')
@@ -58,6 +91,6 @@ jobs:
       - run: tools/requiem/forge.sh
       - uses: softprops/action-gh-release@v2
         with:
-          name: Requiem 0.2
-          body: 'загрузочный образ necrosis: limine 12, marrow пишет честный текст в framebuffer'
+          name: Requiem 0.3
+          body: 'seance по-настоящему: marrow в кольце 0 говорит 9P2000 с sexton в кольце 3 через общую страницу ouija; текст в framebuffer с учётом поворота панели; система 64-битная'
           files: necrosis.iso
