@@ -3,6 +3,7 @@
 extern crate alloc;
 
 pub mod transport;
+pub mod venti;
 
 use alloc::string::String;
 use alloc::vec::Vec;
