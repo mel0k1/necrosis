@@ -3,6 +3,7 @@ name: ci
 on:
   push:
     branches: [main]
+    tags: ['requiem-*']
   pull_request:
     branches: [main]
 
@@ -28,3 +29,35 @@ jobs:
         with:
           targets: x86_64-unknown-none
       - run: cargo build -p marrow --target x86_64-unknown-none
+
+  requiem:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - run: sudo apt-get update && sudo apt-get install -y xorriso
+      - run: tools/requiem/forge.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: necrosis-requiem-0.2-iso
+          path: necrosis.iso
+
+  requiem-release:
+    if: startsWith(github.ref, 'refs/tags/requiem-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - run: sudo apt-get update && sudo apt-get install -y xorriso
+      - run: tools/requiem/forge.sh
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Requiem 0.2
+          body: 'загрузочный образ necrosis: limine 12, marrow пишет честный текст в framebuffer'
+          files: necrosis.iso
