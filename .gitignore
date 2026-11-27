@@ -1,2 +1,6 @@
 /target
 __pycache__/
+/build
+/necrosis.iso
+/limine-binary.zip
+/serial.log

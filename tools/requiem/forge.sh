@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/../.."
+
+LIMINE_TAG=${LIMINE_TAG:-v12.11.1}
+BUILD=build
+ISO_ROOT=$BUILD/iso_root
+mkdir -p "$ISO_ROOT/boot/limine" "$ISO_ROOT/EFI/BOOT" "$BUILD/limine"
+
+cargo build -p marrow --release --target x86_64-unknown-none
+cp target/x86_64-unknown-none/release/marrow "$ISO_ROOT/boot/kernel"
+cp tools/requiem/limine.conf "$ISO_ROOT/boot/limine/limine.conf"
+
+if [ ! -x "$BUILD/limine/limine-binary/limine" ]; then
+    curl -fL -o "$BUILD/limine.zip" "https://github.com/Limine-Bootloader/Limine/releases/download/$LIMINE_TAG/limine-binary.zip"
+    unzip -oq "$BUILD/limine.zip" -d "$BUILD/limine"
+    cc -O2 -std=c99 -D_FILE_OFFSET_BITS=64 "$BUILD/limine/limine-binary/limine.c" -o "$BUILD/limine/limine-binary/limine"
+fi
+
+cp "$BUILD/limine/limine-binary/limine-bios.sys" "$ISO_ROOT/boot/limine/"
+cp "$BUILD/limine/limine-binary/limine-bios-cd.bin" "$ISO_ROOT/boot/limine/"
+cp "$BUILD/limine/limine-binary/limine-uefi-cd.bin" "$ISO_ROOT/boot/limine/"
+cp "$BUILD/limine/limine-binary/BOOTX64.EFI" "$ISO_ROOT/EFI/BOOT/"
+cp "$BUILD/limine/limine-binary/BOOTIA32.EFI" "$ISO_ROOT/EFI/BOOT/"
+
+xorriso -as mkisofs -R -r -J \
+    -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
+    -hfsplus -apm-block-size 2048 \
+    --efi-boot boot/limine/limine-uefi-cd.bin \
+    -efi-boot-part --efi-boot-image --protective-msdos-label \
+    "$ISO_ROOT" -o necrosis.iso
+
+"$BUILD/limine/limine-binary/limine" bios-install necrosis.iso
+
+echo "necrosis.iso is ready"
