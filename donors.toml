@@ -4,8 +4,8 @@ born = 1985
 died = 2002
 license = "MIT"
 url = "https://9p.io/plan9"
-organ = "9P protocol"
-recipient = "seance"
+organ = "9P protocol, Venti storage"
+recipient = "seance, ossuary"
 
 [mach]
 name = "Mach"
