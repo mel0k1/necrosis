@@ -1,0 +1,74 @@
+[plan9]
+name = "Plan 9 from Bell Labs"
+born = 1985
+died = 2002
+license = "MIT"
+url = "https://9p.io/plan9"
+organ = "9P protocol"
+recipient = "seance"
+
+[mach]
+name = "Mach"
+born = 1985
+died = 1994
+license = "BSD-3-Clause"
+organ = "message-passing IPC"
+recipient = "seance"
+
+[minix1]
+name = "MINIX 1"
+born = 1987
+died = 2000
+license = "BSD-3-Clause"
+url = "https://www.minix3.org"
+organ = "microkernel layout"
+recipient = "marrow"
+
+[unix-v6]
+name = "Research Unix Sixth Edition"
+born = 1975
+died = 1979
+license = "Ancient-Unix"
+organ = "boot sequence"
+recipient = "requiem"
+
+[inferno]
+name = "Inferno"
+born = 1996
+died = 2015
+license = "MIT"
+url = "https://github.com/inferno-os/inferno-os"
+organ = "reborn userland idea"
+recipient = "lich"
+
+[atheos]
+name = "AtheOS"
+born = 1999
+died = 2002
+license = "GPL-2.0"
+organ = "userland drivers"
+recipient = "phantom"
+
+[syllable]
+name = "Syllable"
+born = 2002
+died = 2012
+license = "GPL-2.0"
+organ = "driver architecture"
+recipient = "phantom"
+
+[vsta]
+name = "VSTa"
+born = 1993
+died = 2000
+license = "GPL-2.0"
+organ = "userland everything"
+recipient = "phantom"
+
+[keykos-eros]
+name = "KeyKOS, EROS, Coyotos lineage"
+born = 1975
+died = 2007
+license = "GPL-2.0"
+organ = "capability model"
+recipient = "seance"
