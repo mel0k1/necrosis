@@ -136,7 +136,7 @@ fn draw_glyph(screen: &mut Screen, ch: u8, px: u64, py: u64) {
         let bits = rows[gy as usize];
         let mut gx: u64 = 0;
         while gx < 8 {
-            if bits & (0x80 >> gx) != 0 {
+            if bits & (1 << gx) != 0 {
                 fill(screen, px + gx * SCALE, py + gy * SCALE, BONE);
             }
             gx += 1;

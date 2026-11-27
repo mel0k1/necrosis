@@ -1,6 +1,6 @@
 // TempleOS, Kernel/FontStd.HC, Terry A. Davis, public domain.
 // Exhumed as is: 256 glyphs, one u64 per glyph, eight rows packed
-// from the low byte up, bit 7 of each row byte is the leftmost pixel.
+// from the low byte up, bit 0 of each row byte is the leftmost pixel.
 // Donor comments are kept in place.
 
 pub static GLYPHS: [u64; 256] = [
