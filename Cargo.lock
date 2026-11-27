@@ -4,7 +4,14 @@ version = 4
 
 [[package]]
 name = "marrow"
-version = "0.3.0"
+version = "0.4.0"
+dependencies = [
+ "seance",
+]
+
+[[package]]
+name = "phantom"
+version = "0.4.0"
 dependencies = [
  "seance",
 ]
