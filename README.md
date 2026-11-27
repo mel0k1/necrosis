@@ -13,7 +13,7 @@ Necrosis собрана из органов open-source операционных
 | Marrow | ядро, планировщик, память | MINIX 1, EROS | в работе |
 | Seance | связь между частями по протоколу 9P | Plan 9 | в работе |
 | Phantom | драйверы в пользовательском пространстве | AtheOS, Syllable, VSTa | морг |
-| Requiem | загрузчик | Research Unix v6 | морг |
+| Requiem | загрузка через Limine | Research Unix v6 | в работе |
 | Ossuary | хранилище с дедупликацией | Plan 9 (Venti) | морг |
 | Graft | совместимость с API мёртвых систем | все | морг |
 | Lich | init, пережидающий смерть ядра | Inferno | морг |
@@ -39,21 +39,24 @@ rustup target add x86_64-unknown-none
 cargo build -p marrow --target x86_64-unknown-none
 cargo test -p seance
 python3 tools/vulture/vulture.py
+tools/requiem/forge.sh
+tools/requiem/summon.sh
 ```
 
-Marrow собирается в ELF, формат исполняемого файла для x86_64-unknown-none. Загрузчика пока нет, Requiem ещё не выкопали, до экрана образ не доедет, зато компилируется честно. Seance тестируется на хосте, кодек 9P покрыт юнит-тестами. Vulture читает donors.toml и проверяет лицензии.
+Marrow собирается в ELF по адресу 0xffffffff80000000, Requiem собирает necrosis.iso на Limine 12, BIOS и UEFI, и прошивает BIOS-загрузчик прямо в образ. summon поднимает образ в qemu. На экране честный текст шрифтом из TempleOS, то же самое идёт в COM1 для тех, кто слушает серийный порт. Vulture читает donors.toml и проверяет лицензии.
 
 ## ci
 
 ![ci](https://github.com/mel0k1/necrosis/actions/workflows/ci.yml/badge.svg)
 
-Три проверки: сборка ядра, тесты кодека, аудит лицензий. Если какая-то краснеет, в морге что-то прогнило.
+Четыре проверки: сборка ядра, тесты кодека, аудит лицензий, сборка загрузочного образа. По тегу requiem-* образ дополнительно прикрепляется к релизу. Если какая-то краснеет, в морге что-то прогнило.
 
 ## структура
 
 ```
 crates/marrow    ядро на Rust
 crates/seance    кодек 9P
+tools/requiem    сборка necrosis.iso через Limine
 tools/vulture    аудит морга
 donors.toml      учёт трупов
 docs/            доноры, архитектура, план оживления
@@ -61,6 +64,6 @@ docs/            доноры, архитектура, план оживлени
 
 ## лицензия
 
-MIT для кода Necrosis. У доноров свои лицензии, и пересадка органа не переписывает его кровь. GPL-орган остаётся GPL и может потянуть систему за собой, поэтому [docs/DONORS.md](docs/DONORS.md) держит этот вопрос на виду.
+Наша лицензия двойная: MIT или Apache-2.0, [LICENSE-MIT](LICENSE-MIT) и [LICENSE-APACHE](LICENSE-APACHE), берите любую. У доноров свои лицензии, и пересадка органа не переписывает его кровь. GPL-орган остаётся GPL и может потянуть систему за собой, поэтому [docs/DONORS.md](docs/DONORS.md) держит этот вопрос на виду.
 
 План оживления лежит в [docs/ROADMAP.md](docs/ROADMAP.md).
