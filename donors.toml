@@ -72,3 +72,11 @@ died = 2007
 license = "GPL-2.0"
 organ = "capability model"
 recipient = "seance"
+
+[templeos]
+name = "TempleOS"
+born = 1994
+died = 2018
+license = "Public-Domain"
+organ = "8x8 font"
+recipient = "marrow"

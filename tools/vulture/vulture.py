@@ -12,6 +12,7 @@ ALLOWED = {
     "ISC",
     "Apache-2.0",
     "Ancient-Unix",
+    "Public-Domain",
 }
 
 
