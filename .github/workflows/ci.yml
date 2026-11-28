@@ -74,6 +74,7 @@ jobs:
         run: |
           qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
             -display none -serial file:serial.log -no-reboot -net none \
+            -d int -D int.log \
             -qmp unix:qmp.sock,server,nowait &
           QPID=$!
           sleep 8
@@ -95,6 +96,9 @@ jobs:
           sleep 2
           kill $QPID || true
           cat serial.log
+          if grep -q "a fault stops the seance" serial.log; then
+            grep -v "v=80" int.log | tail -30 || true
+          fi
           grep -q "necrosis 0.6.0 x86_64" serial.log
           grep -q "ossuary: the same body, the same grave" serial.log
           grep -q "ossuary: the vault is sealed, 3 bodies in 2 graves" serial.log
