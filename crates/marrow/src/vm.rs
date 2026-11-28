@@ -245,8 +245,43 @@ pub fn map_shared(vaddr: u64, paddr: u64, writable: bool) -> bool {
     map(vaddr, paddr, flags)
 }
 
+// Diagnostic: walk the tables read-only and return the leaf PTE for a VA.
+pub fn dump_pte(vaddr: u64) -> u64 {
+    unsafe {
+        let pml4 = CR3 + HHDM;
+        let pdpt = match table_slot(pml4, (vaddr >> 39) & 511, false) {
+            Some(t) => t,
+            None => return 0xDEAD_0000_0000_0001,
+        };
+        let pd = match table_slot(pdpt as u64, (vaddr >> 30) & 511, false) {
+            Some(t) => t,
+            None => return 0xDEAD_0000_0000_0002,
+        };
+        let pt = match table_slot(pd as u64, (vaddr >> 21) & 511, false) {
+            Some(t) => t,
+            None => return 0xDEAD_0000_0000_0003,
+        };
+        let pte_addr = (pt as u64 + ((vaddr >> 12) & 511) * 8) as *mut u64;
+        pte_addr.read_volatile()
+    }
+}
+
+// Boards live in low RAM, far from the kernel's own high pages: the
+// graveyard keeps its ouija on known-quiet ground.
+static mut LOW_PTR: u64 = 0x20_0000;
+
+pub fn alloc_frame_low() -> Option<u64> {
+    unsafe {
+        let next = LOW_PTR;
+        LOW_PTR = next + 0x1000;
+        let base = (HHDM + next) as *mut u8;
+        core::ptr::write_bytes(base, 0, 0x1000);
+        Some(next)
+    }
+}
+
 pub fn alloc_board(addr: u64) -> Option<u64> {
-    let frame = alloc_frame()?;
+    let frame = alloc_frame_low()?;
     map_shared(addr, frame, true);
     Some(frame)
 }

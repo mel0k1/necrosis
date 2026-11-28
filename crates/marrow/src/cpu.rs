@@ -1,10 +1,10 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-const KERNEL_CODE: u16 = 0x08;
+pub const KERNEL_CODE: u16 = 0x08;
 const KERNEL_DATA: u16 = 0x10;
-const USER_CODE: u16 = 0x1b;
-const USER_DATA: u16 = 0x23;
+pub const USER_CODE: u16 = 0x1b;
+pub const USER_DATA: u16 = 0x23;
 const TSS_SEL: u16 = 0x28;
 
 #[repr(C, packed)]
@@ -172,7 +172,7 @@ pub fn enter_user(entry: u64, stack_top: u64, arg: u64) -> ! {
             "iretq",
             ss = in(reg) USER_DATA as u64,
             sp = in(reg) stack_top,
-            fl = in(reg) 0x2u64,
+            fl = in(reg) 0x202u64,
             cs = in(reg) USER_CODE as u64,
             ip = in(reg) entry,
             arg = in(reg) arg,
@@ -197,8 +197,13 @@ extern "C" fn fault_halt() -> ! {
     crate::boot::halt();
 }
 
+// The whole corpse on ice: fifteen GPRs plus the interrupt frame, in the
+// exact order the gate stub pushes them. Two corpses sharing one CPU can
+// no longer borrow each other's registers.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct SwitchFrame {
+    pub gpr: [u64; 15], // rax rcx rdx rsi rdi r8 r9 r10 r11 rbx rbp r12 r13 r14 r15
     pub rip: u64,
     pub cs: u64,
     pub rflags: u64,
@@ -206,71 +211,118 @@ pub struct SwitchFrame {
     pub ss: u64,
 }
 
-static mut SWITCH_FRAME: SwitchFrame = SwitchFrame {
-    rip: 0,
-    cs: 0,
-    rflags: 0,
-    rsp: 0,
-    ss: 0,
-};
 
-#[unsafe(no_mangle)]
-pub static SWITCH_ARG: AtomicU64 = AtomicU64::new(0);
 
-pub fn request_switch(entry: u64, stack_top: u64, rflags: u64, arg: u64) -> u64 {
+pub fn inb(port: u16) -> u8 {
+    let value: u8;
     unsafe {
-        let frame = core::ptr::addr_of_mut!(SWITCH_FRAME).as_mut().unwrap();
-        frame.rip = entry;
-        frame.cs = USER_CODE as u64;
-        frame.rflags = rflags;
-        frame.rsp = stack_top;
-        frame.ss = USER_DATA as u64;
+        asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack));
     }
-    SWITCH_ARG.store(arg, Ordering::Relaxed);
-    core::ptr::addr_of!(SWITCH_FRAME) as u64
+    value
+}
+
+pub fn outb(port: u16, value: u8) {
+    unsafe {
+        asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack));
+    }
+}
+
+// Silence the corpses' edge: the PIC moves off its BIOS vectors and every
+// line is masked. The Lich walks by the gate — no timer fires here.
+pub fn init_pic() {
+    outb(0x20, 0x11);
+    outb(0xA0, 0x11);
+    outb(0x21, 0x20);
+    outb(0xA1, 0x28);
+    outb(0x21, 0x04);
+    outb(0xA1, 0x02);
+    outb(0x21, 0x01);
+    outb(0xA1, 0x01);
+    outb(0x21, 0xFF);
+    outb(0xA1, 0xFF);
 }
 
 #[unsafe(naked)]
 extern "C" fn seance_gate() {
     unsafe {
         core::arch::naked_asm!(
-            "push rax",
-            "push rcx",
-            "push rdx",
-            "push rsi",
-            "push rdi",
-            "push r8",
-            "push r9",
-            "push r10",
+            // Pushed in reverse so gpr[0]=rax lands lowest: the struct's
+            // order IS the stack order.
+            "push r15",
+            "push r14",
+            "push r13",
+            "push r12",
+            "push rbp",
+            "push rbx",
             "push r11",
-            "call session_step",
+            "push r10",
+            "push r9",
+            "push r8",
+            "push rdi",
+            "push rsi",
+            "push rdx",
+            "push rcx",
+            "push rax",
+            "lea rdi, [rsp]",
+            "call dispatch",
             "test rax, rax",
             "je 3f",
             "mov rdx, [rax]",
-            "mov [rsp + 72], rdx",
+            "mov [rsp], rdx",
             "mov rdx, [rax + 8]",
-            "mov [rsp + 80], rdx",
+            "mov [rsp + 8], rdx",
             "mov rdx, [rax + 16]",
-            "mov [rsp + 88], rdx",
+            "mov [rsp + 16], rdx",
             "mov rdx, [rax + 24]",
-            "mov [rsp + 96], rdx",
+            "mov [rsp + 24], rdx",
             "mov rdx, [rax + 32]",
+            "mov [rsp + 32], rdx",
+            "mov rdx, [rax + 40]",
+            "mov [rsp + 40], rdx",
+            "mov rdx, [rax + 48]",
+            "mov [rsp + 48], rdx",
+            "mov rdx, [rax + 56]",
+            "mov [rsp + 56], rdx",
+            "mov rdx, [rax + 64]",
+            "mov [rsp + 64], rdx",
+            "mov rdx, [rax + 72]",
+            "mov [rsp + 72], rdx",
+            "mov rdx, [rax + 80]",
+            "mov [rsp + 80], rdx",
+            "mov rdx, [rax + 88]",
+            "mov [rsp + 88], rdx",
+            "mov rdx, [rax + 96]",
+            "mov [rsp + 96], rdx",
+            "mov rdx, [rax + 104]",
             "mov [rsp + 104], rdx",
+            "mov rdx, [rax + 112]",
+            "mov [rsp + 112], rdx",
+            "mov rdx, [rax + 120]",
+            "mov [rsp + 120], rdx",
+            "mov rdx, [rax + 128]",
+            "mov [rsp + 128], rdx",
+            "mov rdx, [rax + 136]",
+            "mov [rsp + 136], rdx",
+            "mov rdx, [rax + 144]",
+            "mov [rsp + 144], rdx",
+            "mov rdx, [rax + 152]",
+            "mov [rsp + 152], rdx",
             "3:",
-            "pop r11",
-            "pop r10",
-            "pop r9",
-            "pop r8",
-            "pop rdi",
-            "pop rsi",
-            "pop rdx",
-            "pop rcx",
             "pop rax",
-            "cmp qword ptr [rip + SWITCH_ARG], 0",
-            "je 4f",
-            "mov rdi, [rip + SWITCH_ARG]",
-            "mov qword ptr [rip + SWITCH_ARG], 0",
-            "4:",
+            "pop rcx",
+            "pop rdx",
+            "pop rsi",
+            "pop rdi",
+            "pop r8",
+            "pop r9",
+            "pop r10",
+            "pop r11",
+            "pop rbx",
+            "pop rbp",
+            "pop r12",
+            "pop r13",
+            "pop r14",
+            "pop r15",
             "iretq"
         )
     }

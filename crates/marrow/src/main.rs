@@ -16,7 +16,6 @@ mod boot;
 mod console;
 mod cpu;
 mod font;
-#[allow(dead_code)]
 mod sched;
 mod vm;
 
@@ -26,13 +25,9 @@ static OSSUARY: &[u8] = include_bytes!(env!("OSSUARY_BIN_PATH"));
 static STEP: AtomicU64 = AtomicU64::new(1);
 static BOARD_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD2_FRAME: AtomicU64 = AtomicU64::new(0);
-static MODE: AtomicU64 = AtomicU64::new(0);
 static OSSUARY_STEP: AtomicU64 = AtomicU64::new(1);
+static LICH: AtomicU64 = AtomicU64::new(0);
 static mut OSSUARY_SCORE_A: [u8; 20] = [0; 20];
-
-const MODE_SEXTON: u64 = 0;
-const MODE_OSSUARY: u64 = 1;
-const MODE_PHANTOM: u64 = 2;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -42,13 +37,14 @@ pub extern "C" fn _start() -> ! {
         console::attach(framebuffer, boot::framebuffer_revision());
         attached = true;
     }
-    console::write(b"necrosis 0.5.0 x86_64\n");
+    console::write(b"necrosis 0.6.0 x86_64\n");
     console::write(b"requiem: the corpse breathes on its own\n");
     if !attached {
         console::write(b"no screen, the seance goes on voices only\n");
     }
     vm::init();
     cpu::init();
+    cpu::init_pic();
     let shared = match vm::alloc_board(vm::BOARD_ADDR) {
         Some(frame) => (frame, vm::BOARD_ADDR),
         None => {
@@ -73,14 +69,18 @@ pub extern "C" fn _start() -> ! {
         console::serial(b"sexton: no stack to rise on\n");
         boot::halt();
     }
-    let gate_stack = match vm::alloc_frame() {
-        Some(frame) => frame + 0x1000 + vm::hhdm(),
-        None => {
-            console::serial(b"cpu: no stack for the gate\n");
-            boot::halt();
-        }
-    };
-    cpu::set_kernel_stack(gate_stack);
+    // The gate runs two corpses' handlers on one stack: give it four pages.
+    let mut gate_base = 0u64;
+    for _ in 0..4 {
+        gate_base = match vm::alloc_frame() {
+            Some(frame) => frame,
+            None => {
+                console::serial(b"cpu: no stack for the gate\n");
+                boot::halt();
+            }
+        };
+    }
+    cpu::set_kernel_stack(gate_base + 0x4000 + vm::hhdm());
     let call = encode_tagged(
         1,
         &Message::Version {
@@ -88,6 +88,8 @@ pub extern "C" fn _start() -> ! {
             version: String::from(VERSION_9P),
         },
     );
+    sched::set_role(0, sched::ROLE_SEXTON);
+    sched::summon(0, entry, vm::STACK_TOP, 0x202, vm::BOARD_ADDR);
     if !board.post(&board.req, &call) {
         console::serial(b"ouija: the first question would not land\n");
         boot::halt();
@@ -112,20 +114,33 @@ fn board_ref() -> Option<&'static Board> {
     Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
 }
 
+// dispatch(): the Lich gate. The corpse's frame lands in its slot, its role
+// decides who speaks, and the scheduler picks whoever walks next. Every
+// yield is a hand-off: the quantum is the gate itself.
 #[unsafe(no_mangle)]
-pub extern "C" fn session_step() -> u64 {
-    match MODE.load(Ordering::Acquire) {
-        MODE_OSSUARY => return ossuary_step(),
-        MODE_PHANTOM => return phantom_step(),
-        _ => {}
+pub extern "C" fn dispatch(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchFrame {
+    let slot = sched::current();
+    sched::save(slot, unsafe { &*frame });
+    match sched::role_of(slot) {
+        sched::ROLE_SEXTON => session_step(),
+        sched::ROLE_OSSUARY => ossuary_step(),
+        _ => phantom_step(),
     }
+    if sched::take_pending() {
+        return sched::frame_of(sched::current());
+    }
+    let next = sched::pick(slot);
+    sched::frame_of(next)
+}
+
+fn session_step() {
     let board = match board_ref() {
         Some(board) => board,
-        None => return 0,
+        None => return,
     };
     let bytes = match board.peek(&board.rsp) {
         Some(bytes) => bytes.to_vec(),
-        None => return 0,
+        None => return,
     };
     board.take(&board.rsp);
     let reply = match decode_reply_tagged(&bytes) {
@@ -135,6 +150,32 @@ pub extern "C" fn session_step() -> u64 {
             boot::halt();
         }
     };
+    if bytes.starts_with(b"SEEN") && bytes.len() >= 28 {
+        let hex = b"0123456789abcdef";
+        let hv = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+        let tv = u64::from_le_bytes(bytes[12..20].try_into().unwrap());
+        let bv = u64::from_le_bytes(bytes[20..28].try_into().unwrap());
+        console::serial(b"lich: sexton sees h=");
+        let mut v = hv;
+        for _ in 0..4 {
+            console::serial(&[hex[(v >> 60) as usize & 15]]);
+            v <<= 4;
+        }
+        console::serial(b" t=");
+        let mut v = tv;
+        for _ in 0..4 {
+            console::serial(&[hex[(v >> 60) as usize & 15]]);
+            v <<= 4;
+        }
+        console::serial(b" board=0x");
+        let mut v = bv;
+        for _ in 0..16 {
+            console::serial(&[hex[(v >> 60) as usize & 15]]);
+            v <<= 4;
+        }
+        console::serial(b"\n");
+        boot::halt();
+    }
     let step = STEP.load(Ordering::Relaxed);
     match (step, reply) {
         (
@@ -192,7 +233,12 @@ pub extern "C" fn session_step() -> u64 {
         }
         (5, Message::Clunk { .. }) => {
             console::write(b"seance: the gravekeeper answered\n");
-            return summon_ossuary();
+            sched::sleep(0);
+            if LICH.load(Ordering::Acquire) == 0 {
+                summon_ossuary();
+            } else {
+                console::write(b"seance: the second seance ends, the gravekeeper rests\n");
+            }
         }
         (_, Message::Error { text }) => {
             console::write(b"seance: ");
@@ -205,11 +251,10 @@ pub extern "C" fn session_step() -> u64 {
             boot::halt();
         }
     }
-    0
 }
 
 const OSSUARY_BLOCK_A: &[u8] = b"requiem: the corpse breathes on its own";
-const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 0.5";
+const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 0.6";
 
 fn write_score_hex(score: &[u8; 20]) {
     let hex = seance::venti::score_hex(score);
@@ -222,14 +267,14 @@ fn ossuary_score_of(frame: &seance::venti::VentiFrame) -> [u8; 20] {
     score
 }
 
-fn ossuary_step() -> u64 {
+fn ossuary_step() {
     let board = match board2_ref() {
         Some(board) => board,
-        None => return 0,
+        None => return,
     };
     let bytes = match board.peek(&board.rsp) {
         Some(bytes) => bytes.to_vec(),
-        None => return 0,
+        None => return,
     };
     board.take(&board.rsp);
     let reply = match seance::venti::decode_venti(&bytes) {
@@ -326,14 +371,13 @@ fn ossuary_step() -> u64 {
         }
         5 => {
             console::write(b"ossuary: the vault is sealed, 3 bodies in 2 graves\n");
-            return summon_phantom();
+            summon_phantom_and_lich();
         }
         _ => {}
     }
-    0
 }
 
-fn summon_ossuary() -> u64 {
+fn summon_ossuary() {
     let frame_phys = match vm::alloc_board(vm::BOARD2_ADDR) {
         Some(frame) => frame,
         None => {
@@ -360,7 +404,8 @@ fn summon_ossuary() -> u64 {
         console::serial(b"ossuary: no stack to rise on\n");
         boot::halt();
     }
-    MODE.store(MODE_OSSUARY, Ordering::Release);
+    sched::set_role(1, sched::ROLE_OSSUARY);
+    sched::summon(1, entry, vm::STACK2_TOP, 0x202, vm::OSSUARY_ADDR);
     console::write(b"seance: calling the ossuary keeper\n");
     let ask = seance::venti::encode_venti(
         seance::venti::VR_WRITE,
@@ -375,34 +420,29 @@ fn summon_ossuary() -> u64 {
             boot::halt();
         }
     }
-    cpu::request_switch(entry, vm::STACK2_TOP, 0x2, vm::OSSUARY_ADDR)
 }
 
-fn phantom_step() -> u64 {
-    let board = match board2_ref() {
-        Some(board) => board,
-        None => return 0,
-    };
-    let frame = match board.peek(&board.rsp) {
-        Some(frame) => frame.to_vec(),
-        None => return 0,
-    };
-    board.take(&board.rsp);
-    if !frame.is_empty() {
-        console::write(&frame);
-    }
-    0
-}
-
-fn summon_phantom() -> u64 {
+// The Lich itself: the ossuary gives its slot to the phantom, the sexton
+// wakes for a second seance, and from here on two corpses share the CPU
+// through the gate. Both ouija boards are live at once.
+fn summon_phantom_and_lich() {
     let frame_phys = BOARD2_FRAME.load(Ordering::Acquire);
     unsafe {
         (*((frame_phys + vm::hhdm()) as *mut Board)).init();
     }
-    let entry = match vm::load_elf(PHANTOM) {
+    let pentry = match vm::load_elf(PHANTOM) {
         Some(entry) => entry,
         None => {
             console::serial(b"phantom: unreadable corpse\n");
+            boot::halt();
+        }
+    };
+    // A fresh gravekeeper rises for the second seance: new frame, new
+    // registers — the old one's watch is over.
+    let sentry = match vm::load_elf(SEXTON) {
+        Some(entry) => entry,
+        None => {
+            console::serial(b"sexton: unreadable corpse\n");
             boot::halt();
         }
     };
@@ -410,9 +450,53 @@ fn summon_phantom() -> u64 {
         console::serial(b"phantom: no stack to rise on\n");
         boot::halt();
     }
-    MODE.store(MODE_PHANTOM, Ordering::Release);
+    sched::set_role(1, sched::ROLE_PHANTOM);
+    sched::summon(1, pentry, vm::STACK2_TOP, 0x3202, vm::BOARD2_ADDR);
     console::write(b"phantom: listening to the keys\n");
-    cpu::request_switch(entry, vm::STACK2_TOP, 0x3002, vm::BOARD2_ADDR)
+    sched::set_role(0, sched::ROLE_SEXTON);
+    sched::summon(0, sentry, vm::STACK_TOP, 0x202, vm::BOARD_ADDR);
+
+    let board = match board_ref() {
+        Some(board) => board,
+        None => {
+            console::serial(b"ouija: the first board is gone\n");
+            boot::halt();
+        }
+    };
+    unsafe {
+        (*((BOARD_FRAME.load(Ordering::Acquire) + vm::hhdm()) as *mut Board)).init();
+    }
+    STEP.store(1, Ordering::Relaxed);
+    sched::wakeup(0);
+    LICH.store(1, Ordering::Release);
+    console::write(b"lich: two corpses walk at once\n");
+    let call = encode_tagged(
+        1,
+        &Message::Version {
+            msize: seance::transport::MAX_MSG as u32,
+            version: String::from(VERSION_9P),
+        },
+    );
+    if !board.post(&board.req, &call) {
+        console::serial(b"ouija: the second question would not land\n");
+        boot::halt();
+    }
+    console::write(b"seance: calling the gravekeeper again\n");
+}
+
+fn phantom_step() {
+    let board = match board2_ref() {
+        Some(board) => board,
+        None => return,
+    };
+    let frame = match board.peek(&board.rsp) {
+        Some(frame) => frame.to_vec(),
+        None => return,
+    };
+    board.take(&board.rsp);
+    if !frame.is_empty() {
+        console::write(&frame);
+    }
 }
 
 fn ask(board: &Board, tag: u16, msg: &Message) {

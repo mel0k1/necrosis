@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "marrow"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "seance",
 ]
 
 [[package]]
 name = "ossuary"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "seance",
 ]
@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "seance"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "sexton"

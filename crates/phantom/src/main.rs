@@ -115,6 +115,11 @@ pub extern "C" fn _phantom_entry(board_addr: usize) -> ! {
     let mut extended = false;
     loop {
         if status() & 1 == 0 {
+            // No key in the buffer: hand the CPU through the gate so the
+            // other corpse can walk. A phantom never spins unseen.
+            unsafe {
+                asm!("int 0x80");
+            }
             continue;
         }
         let code = data();

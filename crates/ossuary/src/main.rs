@@ -7,7 +7,7 @@ use core::panic::PanicInfo;
 
 use seance::transport::Board;
 use seance::venti::{
-    decode_venti, encode_venti, sha1, Score, VR_READ, VR_SYNC, VR_WRITE, REPLY_FLAG, VT_DATA,
+    decode_venti, encode_venti, sha1, Score, VR_READ, VR_SYNC, VR_WRITE, REPLY_FLAG,
 };
 
 const BOARD_ADDR: usize = 0x3100_0000;
