@@ -27,6 +27,34 @@ struct Screen {
 
 static mut SCREEN: Option<Screen> = None;
 
+fn build_screen(framebuffer: &Framebuffer, response_revision: u64) -> Screen {
+    let rotation = if response_revision >= 2 {
+        framebuffer.upright_rotation
+    } else {
+        0
+    };
+    let (log_w, log_h) = match rotation {
+        1 | 3 => (framebuffer.height, framebuffer.width),
+        _ => (framebuffer.width, framebuffer.height),
+    };
+    let cell = GLYPH * SCALE;
+    Screen {
+        addr: framebuffer.address,
+        raw_w: framebuffer.width,
+        raw_h: framebuffer.height,
+        pitch: framebuffer.pitch,
+        rotation,
+        log_w,
+        log_h,
+        cols: (log_w / cell) as usize,
+        rows: (log_h / cell) as usize,
+        red: (framebuffer.red_mask_size, framebuffer.red_mask_shift),
+        green: (framebuffer.green_mask_size, framebuffer.green_mask_shift),
+        blue: (framebuffer.blue_mask_size, framebuffer.blue_mask_shift),
+        cursor: 0,
+    }
+}
+
 pub fn attach(framebuffer: &Framebuffer, response_revision: u64) {
     serial(b"console: ");
     serial_num(framebuffer.width);
@@ -46,35 +74,32 @@ pub fn attach(framebuffer: &Framebuffer, response_revision: u64) {
     if framebuffer.memory_model != 1 || framebuffer.bpp != 32 {
         return;
     }
-    let rotation = if response_revision >= 2 {
-        framebuffer.upright_rotation
-    } else {
-        0
-    };
-    let (log_w, log_h) = match rotation {
-        1 | 3 => (framebuffer.height, framebuffer.width),
-        _ => (framebuffer.width, framebuffer.height),
-    };
-    let cell = GLYPH * SCALE;
-    let screen = Screen {
-        addr: framebuffer.address,
-        raw_w: framebuffer.width,
-        raw_h: framebuffer.height,
-        pitch: framebuffer.pitch,
-        rotation,
-        log_w,
-        log_h,
-        cols: (log_w / cell) as usize,
-        rows: (log_h / cell) as usize,
-        red: (framebuffer.red_mask_size, framebuffer.red_mask_shift),
-        green: (framebuffer.green_mask_size, framebuffer.green_mask_shift),
-        blue: (framebuffer.blue_mask_size, framebuffer.blue_mask_shift),
-        cursor: 0,
-    };
+    unsafe {
+        SCREEN = Some(build_screen(framebuffer, response_revision));
+    }
+    wash(COAL);
+}
+
+// amnesia(): the screen's state dies with the kernel. The pixels stay —
+// the framebuffer is the ground's, not the kernel's.
+pub fn amnesia() {
+    unsafe {
+        SCREEN = None;
+    }
+}
+
+pub fn cursor() -> usize {
+    unsafe { (*core::ptr::addr_of!(SCREEN)).as_ref().map_or(0, |s| s.cursor) }
+}
+
+// revive(): the risen marrow finds the same framebuffer and continues at
+// the saved cursor — no wash, the dead kernel's last pixel stays.
+pub fn revive(framebuffer: &Framebuffer, response_revision: u64, at: usize) {
+    let mut screen = build_screen(framebuffer, response_revision);
+    screen.cursor = at;
     unsafe {
         SCREEN = Some(screen);
     }
-    wash(COAL);
 }
 
 pub fn write(bytes: &[u8]) {

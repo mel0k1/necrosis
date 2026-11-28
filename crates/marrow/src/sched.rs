@@ -32,6 +32,14 @@ pub struct Proc {
     pub frame: SwitchFrame, // the corpse's interrupted state
 }
 
+// A corpse as the phoenix carries it through death: the whole slot, frozen.
+#[derive(Clone, Copy)]
+pub struct CryptProc {
+    pub state: u64,
+    pub role: u64,
+    pub frame: SwitchFrame,
+}
+
 static mut PROC: [Proc; PROC_N] = [Proc {
     state: SNONE,
     role: 0,
@@ -91,6 +99,56 @@ pub fn sleep(slot: usize) {
 // wakeup(): the V6 way for a rested corpse to rise.
 pub fn wakeup(slot: usize) {
     proc_at(slot).state = SRUN;
+}
+
+// seal(): the phoenix's last read of the table, straight into the crypt.
+pub fn seal(procs: &mut [CryptProc; PROC_N], c_current: &mut u64) {
+    for i in 0..PROC_N {
+        let p = proc_at(i);
+        procs[i] = CryptProc {
+            state: p.state,
+            role: p.role,
+            frame: p.frame,
+        };
+    }
+    *c_current = current() as u64;
+}
+
+// amnesia(): the death. The table is erased to SNONE — no corpse, no role,
+// no register survives.
+pub fn amnesia() {
+    for i in 0..PROC_N {
+        let p = proc_at(i);
+        p.state = SNONE;
+        p.role = 0;
+        p.frame = SwitchFrame {
+            gpr: [0; 15],
+            rip: 0,
+            cs: 0,
+            rflags: 0,
+            rsp: 0,
+            ss: 0,
+        };
+    }
+    unsafe {
+        *core::ptr::addr_of_mut!(CURRENT).as_mut().unwrap() = 0;
+        *core::ptr::addr_of_mut!(PENDING).as_mut().unwrap() = false;
+    }
+}
+
+// resurrect(): the rise. The table walks again exactly as the dead kernel
+// left it — same slots, same roles, same saved registers.
+pub fn resurrect(procs: &[CryptProc; PROC_N], current: usize) {
+    for i in 0..PROC_N {
+        let p = proc_at(i);
+        p.state = procs[i].state;
+        p.role = procs[i].role;
+        p.frame = procs[i].frame;
+    }
+    unsafe {
+        *core::ptr::addr_of_mut!(CURRENT).as_mut().unwrap() = current;
+        *core::ptr::addr_of_mut!(PENDING).as_mut().unwrap() = false;
+    }
 }
 
 pub fn save(slot: usize, frame: &SwitchFrame) {

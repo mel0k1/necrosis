@@ -137,12 +137,40 @@ pub extern "C" fn _phantom_entry(board_addr: usize) -> ! {
             continue;
         }
         if let Some(ascii) = key_ascii(make) {
-            board.post(&board.rsp, &[ascii]);
+            let mut buf = [0u8; 12];
+            let at = ring(ascii, &mut buf);
+            board.post(&board.rsp, &buf[at..]);
             unsafe {
                 asm!("int 0x80");
             }
         }
     }
+}
+
+// Every echo carries the phantom's own count. The count lives in the
+// phantom's pages, not the kernel's: when marrow dies and rises, this
+// number keeps going — the witness that the corpse never woke. Writes the
+// frame at the tail of buf and returns the index it starts at.
+static mut BELLS: u32 = 0;
+
+fn ring(ascii: u8, buf: &mut [u8; 12]) -> usize {
+    let bells = unsafe { core::ptr::addr_of_mut!(BELLS).as_mut().unwrap() };
+    *bells += 1;
+    let mut i = buf.len();
+    let mut v = *bells;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    i -= 1;
+    buf[i] = b':';
+    i -= 1;
+    buf[i] = ascii;
+    i
 }
 
 #[panic_handler]

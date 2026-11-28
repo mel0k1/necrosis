@@ -16,6 +16,7 @@ mod boot;
 mod console;
 mod cpu;
 mod font;
+mod phoenix;
 mod sched;
 mod vm;
 
@@ -27,6 +28,7 @@ static BOARD_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD2_FRAME: AtomicU64 = AtomicU64::new(0);
 static OSSUARY_STEP: AtomicU64 = AtomicU64::new(1);
 static LICH: AtomicU64 = AtomicU64::new(0);
+static GATE_TOP: AtomicU64 = AtomicU64::new(0);
 static mut OSSUARY_SCORE_A: [u8; 20] = [0; 20];
 
 #[no_mangle]
@@ -37,7 +39,7 @@ pub extern "C" fn _start() -> ! {
         console::attach(framebuffer, boot::framebuffer_revision());
         attached = true;
     }
-    console::write(b"necrosis 0.6.0 x86_64\n");
+    console::write(b"necrosis 0.7.0 x86_64\n");
     console::write(b"requiem: the corpse breathes on its own\n");
     if !attached {
         console::write(b"no screen, the seance goes on voices only\n");
@@ -81,6 +83,7 @@ pub extern "C" fn _start() -> ! {
         };
     }
     cpu::set_kernel_stack(gate_base + 0x4000 + vm::hhdm());
+    GATE_TOP.store(gate_base + 0x4000 + vm::hhdm(), Ordering::Release);
     let call = encode_tagged(
         1,
         &Message::Version {
@@ -253,8 +256,8 @@ fn session_step() {
     }
 }
 
-const OSSUARY_BLOCK_A: &[u8] = b"requiem: the corpse breathes on its own";
-const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 0.6";
+pub(crate) const OSSUARY_BLOCK_A: &[u8] = b"requiem: the corpse breathes on its own";
+const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 0.7";
 
 fn write_score_hex(score: &[u8; 20]) {
     let hex = seance::venti::score_hex(score);
@@ -494,8 +497,16 @@ fn phantom_step() {
         None => return,
     };
     board.take(&board.rsp);
-    if !frame.is_empty() {
-        console::write(&frame);
+    if frame.is_empty() {
+        return;
+    }
+    console::write(b"phantom hears: ");
+    console::write(&frame);
+    console::write(b"\n");
+    // The bell is 'p': the phoenix rings, marrow dies in mid-dispatch and
+    // finishes the very same dispatch risen.
+    if frame[0] == b'p' {
+        phoenix::toll();
     }
 }
 
@@ -504,6 +515,59 @@ fn ask(board: &Board, tag: u16, msg: &Message) {
     if !board.post(&board.req, &bytes) {
         console::serial(b"ouija: the question would not land\n");
         boot::halt();
+    }
+}
+
+// seal_statics(): the phoenix's last read of marrow's own organs —
+// counters, boards, screen pointer, gate stack.
+pub(crate) fn seal_statics(c: &mut phoenix::Crypt) {
+    c.step = STEP.load(Ordering::Relaxed);
+    c.ossuary_step = OSSUARY_STEP.load(Ordering::Acquire);
+    c.lich = LICH.load(Ordering::Acquire);
+    c.board1 = BOARD_FRAME.load(Ordering::Acquire);
+    c.board2 = BOARD2_FRAME.load(Ordering::Acquire);
+    c.fb = boot::framebuffer().map_or(0, |f| core::ptr::from_ref(f) as u64);
+    c.fb_rev = boot::framebuffer_revision();
+    c.gate_top = GATE_TOP.load(Ordering::Acquire);
+    unsafe {
+        c.score_a = *core::ptr::addr_of!(OSSUARY_SCORE_A).as_ref().unwrap();
+    }
+}
+
+// wipe_statics(): the death. Counters to zero, the heap to ash — every
+// static the dead kernel owned is erased.
+pub(crate) fn wipe_statics() {
+    STEP.store(0, Ordering::Relaxed);
+    OSSUARY_STEP.store(0, Ordering::Relaxed);
+    LICH.store(0, Ordering::Relaxed);
+    BOARD_FRAME.store(0, Ordering::Relaxed);
+    BOARD2_FRAME.store(0, Ordering::Relaxed);
+    GATE_TOP.store(0, Ordering::Relaxed);
+    unsafe {
+        core::ptr::write_bytes(
+            core::ptr::addr_of_mut!(OSSUARY_SCORE_A).as_mut().unwrap(),
+            0,
+            1,
+        );
+        core::ptr::write_bytes(core::ptr::addr_of_mut!(POOL).cast::<u8>(), 0, POOL.len());
+        *core::ptr::addr_of_mut!(POOL_AT).as_mut().unwrap() = 0;
+    }
+}
+
+// revive_statics(): the rise. The organs walk back from the crypt exactly
+// as the dead kernel left them.
+pub(crate) fn revive_statics(c: &phoenix::Crypt) {
+    STEP.store(c.step, Ordering::Relaxed);
+    OSSUARY_STEP.store(c.ossuary_step, Ordering::Relaxed);
+    LICH.store(c.lich, Ordering::Relaxed);
+    BOARD_FRAME.store(c.board1, Ordering::Relaxed);
+    BOARD2_FRAME.store(c.board2, Ordering::Relaxed);
+    GATE_TOP.store(c.gate_top, Ordering::Relaxed);
+    unsafe {
+        core::ptr::addr_of_mut!(OSSUARY_SCORE_A)
+            .as_mut()
+            .unwrap()
+            .copy_from_slice(&c.score_a);
     }
 }
 

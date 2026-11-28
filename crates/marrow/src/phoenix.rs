@@ -1,0 +1,139 @@
+// Phoenix: marrow dies and rises over its living corpses.
+//
+// The restart is EROS's idea in shape only (the KeyKOS lineage, GPL — not a
+// line crossed over, the morgue keeps them under [keykos-eros]): kernel
+// state is small and disposable, userland is the treasure. At the bell
+// marrow seals a snapshot into the crypt, erases every organ it owns —
+// GDT, IDT, TSS, heap, process table, counters, console cursor — and
+// rebuilds all of it from the crypt alone. The page tables, the boards,
+// the vault and the corpses' pages are the graveyard's ground: the kernel
+// dies on it, never of it. The corpses never wake.
+
+use crate::boot;
+use crate::cpu;
+use crate::sched::{self, CryptProc};
+use crate::{console, vm};
+
+pub const CRYPT_ADDR: u64 = 0x2800_0000;
+const CRYPT_MAGIC: u64 = 0x5048_4e58; // "PHNX"
+
+// Everything the risen marrow needs, and nothing else. Sealed at the bell,
+// read after the ash.
+#[repr(C)]
+pub struct Crypt {
+    pub magic: u64,
+    pub rebirths: u64,
+    pub hhdm: u64,
+    pub cr3: u64,
+    pub bump_ptr: u64,
+    pub bump_top: u64,
+    pub low_ptr: u64,
+    pub fb: u64,
+    pub fb_rev: u64,
+    pub gate_top: u64,
+    pub board1: u64,
+    pub board2: u64,
+    pub step: u64,
+    pub ossuary_step: u64,
+    pub lich: u64,
+    pub score_a: [u8; 20],
+    pub cursor: u64,
+    pub current: u64,
+    pub procs: [CryptProc; sched::PROC_N],
+}
+
+// The bell: the phantom rang it, the kernel dies in the middle of a
+// dispatch — and finishes the very same dispatch as the new marrow.
+pub fn toll() {
+    console::write(b"phoenix: the bell tolls, marrow dies\n");
+    seal();
+    sched::amnesia();
+    crate::wipe_statics();
+    console::amnesia();
+    cpu::amnesia();
+    vm::amnesia();
+    console::serial(b"phoenix: the marrow is ash\n");
+    rise();
+}
+
+// seal(): the last breath. Everything rise() will need lands in the crypt
+// before the first organ is erased.
+fn seal() {
+    let c = unsafe { crypt_mut() };
+    c.hhdm = vm::hhdm();
+    c.cr3 = vm::cr3_value();
+    let (bump_ptr, bump_top, low_ptr) = vm::allocator();
+    c.bump_ptr = bump_ptr;
+    c.bump_top = bump_top;
+    c.low_ptr = low_ptr;
+    c.cursor = console::cursor() as u64;
+    sched::seal(&mut c.procs, &mut c.current);
+    crate::seal_statics(c);
+    c.magic = CRYPT_MAGIC;
+}
+
+// rise(): the rebirth. The higher-half base is the machine's constant, not
+// the kernel's organ — the crypt is found through it, everything else is
+// restored from the crypt alone. No TLB shadow of the dead kernel survives.
+fn rise() {
+    let hhdm = boot::hhdm().unwrap_or(0);
+    let c = unsafe { ((CRYPT_ADDR + hhdm) as *mut Crypt).as_mut().unwrap() };
+    if c.magic != CRYPT_MAGIC || c.hhdm != hhdm {
+        console::serial(b"phoenix: the crypt lies, no rising\n");
+        boot::halt();
+    }
+    vm::revive(c.hhdm, c.cr3, c.bump_ptr, c.bump_top, c.low_ptr);
+    cpu::init();
+    cpu::init_pic();
+    if c.fb == 0 {
+        console::serial(b"phoenix: no screen in the crypt\n");
+    } else {
+        let fb = unsafe { &*(c.fb as *const boot::Framebuffer) };
+        console::revive(fb, c.fb_rev, c.cursor as usize);
+    }
+    cpu::set_kernel_stack(c.gate_top);
+    sched::resurrect(&c.procs, c.current as usize);
+    crate::revive_statics(c);
+    c.rebirths += 1;
+    let mut buf = [0u8; 21];
+    console::write(b"phoenix: rise ");
+    console::write(decimal(c.rebirths, &mut buf));
+    console::write(b", the corpses never woke\n");
+    vault_report();
+}
+
+// The ground must have kept the vault: walk the surviving page tables and
+// read the first buried block straight out of physical memory.
+fn vault_report() {
+    let pte = vm::dump_pte(vm::OSSUARY_ADDR + 0x1000);
+    let phys = pte & vm::PT_ADDR_MASK;
+    let kept = phys != 0
+        && unsafe {
+            let base = (phys + vm::hhdm()) as *const u8;
+            let body = core::slice::from_raw_parts(base, crate::OSSUARY_BLOCK_A.len());
+            body == crate::OSSUARY_BLOCK_A
+        };
+    if kept {
+        console::write(b"phoenix: the vault kept its dead\n");
+    } else {
+        console::write(b"phoenix: the vault is ash, the graves are gone\n");
+        boot::halt();
+    }
+}
+
+fn decimal(mut v: u64, buf: &mut [u8; 21]) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    &buf[i..]
+}
+
+unsafe fn crypt_mut() -> &'static mut Crypt {
+    ((CRYPT_ADDR + vm::hhdm()) as *mut Crypt).as_mut().unwrap()
+}

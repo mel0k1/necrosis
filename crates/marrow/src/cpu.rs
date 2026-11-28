@@ -80,8 +80,12 @@ pub fn init() {
     tables.idt[0x80] = gate(seance, KERNEL_CODE, 0xee);
     unsafe {
         load_gdt_idt(tables);
+        // The selector goes in a full 8-byte slot: a 16-bit push (the `:x`
+        // form) walks RSP up 2 bytes while the lretq pops 16, and the whole
+        // frame drifts six bytes every rebirth. Boot survives that by luck;
+        // a mid-dispatch rise does not.
         asm!(
-            "push {sel:x}",
+            "push {sel}",
             "lea {tmp}, [rip + 2f]",
             "push {tmp}",
             ".byte 0x48, 0xcb",
@@ -158,6 +162,20 @@ struct Idtr {
 pub fn set_kernel_stack(top: u64) {
     let tables = unsafe { core::ptr::addr_of_mut!(TABLES).as_mut().unwrap() };
     tables.tss.rsp0 = top;
+}
+
+// amnesia(): the death of the organs. Every descriptor table is erased in
+// place — the CPU keeps running on its cached shadows until the rise
+// reloads fresh ones.
+pub fn amnesia() {
+    let tables = unsafe { core::ptr::addr_of_mut!(TABLES).as_mut().unwrap() };
+    unsafe {
+        core::ptr::write_bytes(
+            tables as *mut Tables as *mut u8,
+            0,
+            core::mem::size_of::<Tables>(),
+        );
+    }
 }
 
 pub fn enter_user(entry: u64, stack_top: u64, arg: u64) -> ! {

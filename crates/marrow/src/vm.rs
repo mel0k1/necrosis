@@ -5,7 +5,7 @@ const PRESENT: u64 = 1;
 const WRITABLE: u64 = 2;
 const USER: u64 = 4;
 const NOEXEC: u64 = 1 << 63;
-const PT_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
+pub const PT_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 
 pub const BOARD_ADDR: u64 = 0x3000_0000;
 pub const BOARD2_ADDR: u64 = 0x3100_0000;
@@ -68,6 +68,42 @@ fn msr_write(msr: u32, value: u64) {
     unsafe {
         asm!("wrmsr", in("eax") value as u32, in("edx") (value >> 32) as u32, in("ecx") msr, options(nostack, preserves_flags));
     }
+}
+
+// amnesia(): the death. The address-space bookkeeping is gone — frames,
+// tables, the allocator's own pointer.
+pub fn amnesia() {
+    unsafe {
+        HHDM = 0;
+        CR3 = 0;
+        BUMP_PTR = 0;
+        BUMP_TOP = 0;
+        LOW_PTR = 0;
+    }
+}
+
+// revive(): the rise. The statics walk back from the crypt, then CR3 is
+// loaded in earnest — the new marrow must not inherit the dead one's TLB
+// shadows. NXE is armed again, as at birth.
+pub fn revive(hhdm: u64, cr3: u64, bump_ptr: u64, bump_top: u64, low_ptr: u64) {
+    unsafe {
+        HHDM = hhdm;
+        CR3 = cr3;
+        BUMP_PTR = bump_ptr;
+        BUMP_TOP = bump_top;
+        LOW_PTR = low_ptr;
+        asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
+        let efer = msr_read(0xc000_0080);
+        msr_write(0xc000_0080, efer | 1 << 11);
+    }
+}
+
+pub fn cr3_value() -> u64 {
+    unsafe { CR3 }
+}
+
+pub fn allocator() -> (u64, u64, u64) {
+    unsafe { (BUMP_PTR, BUMP_TOP, LOW_PTR) }
 }
 
 pub fn alloc_frame() -> Option<u64> {
