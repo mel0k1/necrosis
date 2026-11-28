@@ -19,7 +19,8 @@ const DATA_OFF: usize = 0x1000;
 
 struct Heap;
 
-static mut POOL: [u8; 8192] = [0; 8192];
+const POOL_LEN: usize = 8192;
+static mut POOL: [u8; POOL_LEN] = [0; POOL_LEN];
 static mut POOL_AT: usize = 0;
 
 unsafe impl GlobalAlloc for Heap {
@@ -29,7 +30,7 @@ unsafe impl GlobalAlloc for Heap {
         }
         let at = core::ptr::addr_of_mut!(POOL_AT).as_mut().unwrap();
         let spot = (*at + layout.align() - 1) & !(layout.align() - 1);
-        if spot + layout.size() > POOL.len() {
+        if spot + layout.size() > POOL_LEN {
             return core::ptr::null_mut();
         }
         *at = spot + layout.size();
@@ -142,12 +143,22 @@ pub extern "C" fn _ossuary_entry(_arena: usize) -> ! {
     loop {
         let frame = match board.peek(&board.req) {
             Some(frame) => frame.to_vec(),
-            None => continue,
+            None => {
+                unsafe {
+                    asm!("int 0x80");
+                }
+                continue;
+            }
         };
         board.take(&board.req);
         let ask = match decode_venti(&frame) {
             Some(ask) => ask,
-            None => continue,
+            None => {
+                unsafe {
+                    asm!("int 0x80");
+                }
+                continue;
+            }
         };
         match ask.op {
             VR_WRITE => {
