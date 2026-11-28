@@ -58,7 +58,7 @@ jobs:
       - run: tools/requiem/forge.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: necrosis-requiem-0.3-iso
+          name: necrosis-requiem-iso
           path: necrosis.iso
 
   summons:
@@ -119,6 +119,6 @@ jobs:
       - run: tools/requiem/forge.sh
       - uses: softprops/action-gh-release@v2
         with:
-          name: Requiem 0.3
-          body: 'seance по-настоящему: marrow в кольце 0 говорит 9P2000 с sexton в кольце 3 через общую страницу ouija; текст в framebuffer с учётом поворота панели; система 64-битная'
+          name: Requiem 0.6
+          body: 'lich multi-seance: два userland-процесса живут одновременно — планировщик из Unix V6 (rund, SRUN/SSLEEP, sleep/wakeup), квант без таймеров — сам вентиль int 0x80; кадр несёт все 15 GPR; SHA-1 теперь настоящий sha1block.c из Plan 9 (MIT 2021), вендоренный дословно; ossuary с дедупликацией и phantom, печатающий с клавиатуры, в комплекте'
           files: necrosis.iso
