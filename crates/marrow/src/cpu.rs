@@ -1,5 +1,4 @@
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering};
 
 pub const KERNEL_CODE: u16 = 0x08;
 const KERNEL_DATA: u16 = 0x10;
@@ -72,8 +71,8 @@ pub fn init() {
     let tss_addr = core::ptr::from_ref(&tables.tss) as u64;
     tables.gdt[5] = tss_descriptor_low(tss_addr);
     tables.gdt[6] = tss_addr >> 32;
-    let fault = (fault_bare as usize) as u64;
-    let seance = (seance_gate as usize) as u64;
+    let fault = (fault_bare as *const () as usize) as u64;
+    let seance = (seance_gate as *const () as usize) as u64;
     for vector in 0..=31usize {
         tables.idt[vector] = gate(fault, KERNEL_CODE, 0x8e);
     }
@@ -201,12 +200,10 @@ pub fn enter_user(entry: u64, stack_top: u64, arg: u64) -> ! {
 
 #[unsafe(naked)]
 extern "C" fn fault_bare() -> ! {
-    unsafe {
-        core::arch::naked_asm!(
-            "call fault_halt",
-            "ud2"
-        )
-    }
+    core::arch::naked_asm!(
+        "call fault_halt",
+        "ud2"
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -231,14 +228,6 @@ pub struct SwitchFrame {
 
 
 
-pub fn inb(port: u16) -> u8 {
-    let value: u8;
-    unsafe {
-        asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack));
-    }
-    value
-}
-
 pub fn outb(port: u16, value: u8) {
     unsafe {
         asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack));
@@ -262,8 +251,7 @@ pub fn init_pic() {
 
 #[unsafe(naked)]
 extern "C" fn seance_gate() {
-    unsafe {
-        core::arch::naked_asm!(
+    core::arch::naked_asm!(
             // Pushed in reverse so gpr[0]=rax lands lowest: the struct's
             // order IS the stack order.
             "push r15",
@@ -342,6 +330,5 @@ extern "C" fn seance_gate() {
             "pop r14",
             "pop r15",
             "iretq"
-        )
-    }
+    )
 }
