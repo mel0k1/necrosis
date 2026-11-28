@@ -12,7 +12,7 @@ use core::panic::PanicInfo;
 use seance::transport::{Board, MAX_MSG};
 use seance::{decode_request_tagged, encode_tagged, Message, VERSION_9P};
 
-const EPITAPH: &str = "necrosis requiem 0.8\nthe corpse breathes on its own\nmarrow speaks with the dead in 9P2000\nsexton keeps the graveyard\n";
+const EPITAPH: &str = "necrosis requiem 1.0\nthe corpse breathes on its own\nmarrow speaks with the dead in 9P2000\nsexton keeps the graveyard\n";
 const DENIZENS: &str = "marrow the kernel\nseance the messenger\nsexton the gravekeeper\n";
 
 const FILE_NONE: u8 = 0;

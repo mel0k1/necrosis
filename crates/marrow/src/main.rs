@@ -17,6 +17,7 @@ mod boot;
 mod console;
 mod cpu;
 mod font;
+mod pedigree;
 mod phoenix;
 mod sched;
 mod vm;
@@ -40,11 +41,12 @@ pub extern "C" fn _start() -> ! {
         console::attach(framebuffer, boot::framebuffer_revision());
         attached = true;
     }
-    console::write(b"necrosis 0.8.0 x86_64\n");
+    console::write(b"necrosis 1.0.0 x86_64\n");
     console::write(b"requiem: the corpse breathes on its own\n");
     if !attached {
         console::write(b"no screen, the seance goes on voices only\n");
     }
+    pedigree::manifest();
     vm::init();
     phoenix::init();
     cpu::init();
@@ -259,7 +261,7 @@ fn session_step() {
 }
 
 pub(crate) const OSSUARY_BLOCK_A: &[u8] = b"requiem: the corpse breathes on its own";
-const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 0.8";
+const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 1.0";
 
 fn write_score_hex(score: &[u8; 20]) {
     let hex = seance::venti::score_hex(score);

@@ -45,6 +45,7 @@ pub fn open(key: u8, bell: u64) {
     organ_boards();
     organ_counters(bell);
     organ_deaths();
+    organ_graves();
 }
 
 fn state_name(state: u64) -> &'static [u8] {
@@ -217,6 +218,14 @@ fn organ_deaths() {
         put_num(d.rises);
         console::write(b"\n");
     }
+}
+
+// organ_graves(): the donors, read from the book compiled into the
+// kernel. The corpse names every grave it was dug out from — the last
+// section of the autopsy, and the whole point of 1.0.
+fn organ_graves() {
+    console::write(b"autopsy: the graves\n");
+    crate::pedigree::graves();
 }
 
 fn put_hex(v: u64) {
