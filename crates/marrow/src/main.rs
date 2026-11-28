@@ -51,18 +51,18 @@ pub extern "C" fn _start() -> ! {
     phoenix::init();
     cpu::init();
     cpu::init_pic();
-    let shared = match vm::alloc_board(vm::BOARD_ADDR) {
-        Some(frame) => (frame, vm::BOARD_ADDR),
+    let frame = match vm::alloc_board(vm::BOARD_ADDR) {
+        Some(frame) => frame,
         None => {
             console::serial(b"ouija: no page for the board\n");
             boot::halt();
         }
     };
-    BOARD_FRAME.store(shared.0, Ordering::Release);
+    BOARD_FRAME.store(frame, Ordering::Release);
     unsafe {
-        (*((shared.0 + vm::hhdm()) as *mut Board)).init();
+        (*((frame + vm::hhdm()) as *mut Board)).init();
     }
-    let board = unsafe { &*((shared.0 + vm::hhdm()) as *const Board) };
+    let board = unsafe { &*((frame + vm::hhdm()) as *const Board) };
     console::serial(b"ouija: board on a page in ring 3\n");
     let entry = match vm::load_elf(SEXTON) {
         Some(entry) => entry,
@@ -157,32 +157,6 @@ fn session_step() {
             boot::halt();
         }
     };
-    if bytes.starts_with(b"SEEN") && bytes.len() >= 28 {
-        let hex = b"0123456789abcdef";
-        let hv = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
-        let tv = u64::from_le_bytes(bytes[12..20].try_into().unwrap());
-        let bv = u64::from_le_bytes(bytes[20..28].try_into().unwrap());
-        console::serial(b"lich: sexton sees h=");
-        let mut v = hv;
-        for _ in 0..4 {
-            console::serial(&[hex[(v >> 60) as usize & 15]]);
-            v <<= 4;
-        }
-        console::serial(b" t=");
-        let mut v = tv;
-        for _ in 0..4 {
-            console::serial(&[hex[(v >> 60) as usize & 15]]);
-            v <<= 4;
-        }
-        console::serial(b" board=0x");
-        let mut v = bv;
-        for _ in 0..16 {
-            console::serial(&[hex[(v >> 60) as usize & 15]]);
-            v <<= 4;
-        }
-        console::serial(b"\n");
-        boot::halt();
-    }
     let step = STEP.load(Ordering::Relaxed);
     match (step, reply) {
         (
@@ -583,7 +557,7 @@ pub(crate) fn wipe_statics() {
             0,
             1,
         );
-        core::ptr::write_bytes(core::ptr::addr_of_mut!(POOL).cast::<u8>(), 0, POOL.len());
+        core::ptr::write_bytes(core::ptr::addr_of_mut!(POOL).cast::<u8>(), 0, POOL_LEN);
         *core::ptr::addr_of_mut!(POOL_AT).as_mut().unwrap() = 0;
     }
 }
@@ -607,7 +581,8 @@ pub(crate) fn revive_statics(c: &phoenix::Crypt) {
 
 struct Marrow;
 
-static mut POOL: [u8; 131072] = [0; 131072];
+const POOL_LEN: usize = 131072;
+static mut POOL: [u8; POOL_LEN] = [0; POOL_LEN];
 static mut POOL_AT: usize = 0;
 
 unsafe impl GlobalAlloc for Marrow {
@@ -617,7 +592,7 @@ unsafe impl GlobalAlloc for Marrow {
         }
         let at = core::ptr::addr_of_mut!(POOL_AT).as_mut().unwrap();
         let spot = (*at + layout.align() - 1) & !(layout.align() - 1);
-        if spot + layout.size() > POOL.len() {
+        if spot + layout.size() > POOL_LEN {
             return core::ptr::null_mut();
         }
         *at = spot + layout.size();

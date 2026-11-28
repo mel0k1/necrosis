@@ -216,6 +216,8 @@ fn organ_deaths() {
         put_num(d.lich);
         console::write(b" rises=");
         put_num(d.rises);
+        console::write(b" cursor=");
+        put_num(d.cursor);
         console::write(b"\n");
     }
 }
