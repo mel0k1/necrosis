@@ -4,7 +4,7 @@ born = 1985
 died = 2002
 license = "MIT"
 url = "https://9p.io/plan9"
-organ = "9P protocol, Venti storage"
+organ = "9P protocol, Venti storage, sha1block.c (code transplant)"
 recipient = "seance, ossuary"
 
 [mach]
@@ -28,9 +28,10 @@ recipient = "marrow"
 name = "Research Unix Sixth Edition"
 born = 1975
 died = 1979
-license = "Ancient-Unix"
-organ = "boot sequence"
-recipient = "requiem"
+license = "BSD-3-Clause"
+url = "https://tuhs.org"
+organ = "boot sequence, process table (rund/swtch/sleep/wakeup)"
+recipient = "requiem, marrow"
 
 [inferno]
 name = "Inferno"
