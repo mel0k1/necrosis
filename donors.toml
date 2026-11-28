@@ -12,8 +12,8 @@ name = "Mach"
 born = 1985
 died = 1994
 license = "BSD-3-Clause"
-organ = "message-passing IPC"
-recipient = "seance"
+organ = "message-passing IPC, autopsy theory (organs shown on request, no code)"
+recipient = "seance, marrow"
 
 [minix1]
 name = "MINIX 1"

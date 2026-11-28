@@ -16,6 +16,22 @@ use crate::{console, vm};
 
 pub const CRYPT_ADDR: u64 = 0x2800_0000;
 const CRYPT_MAGIC: u64 = 0x5048_4e58; // "PHNX"
+pub const DEATH_N: usize = 8;
+
+// One death, as the morgue's book keeps it: who rang, what the corpse was
+// doing when it dropped, how many rises it had already served. The kernel
+// is forbidden from keeping this in its own organs — the book lives in the
+// crypt alone, so every autopsy reads it back from the graveyard's ground.
+#[derive(Clone, Copy)]
+pub struct Death {
+    pub key: u64,
+    pub bell: u64,
+    pub step: u64,
+    pub ossuary_step: u64,
+    pub lich: u64,
+    pub cursor: u64,
+    pub rises: u64,
+}
 
 // Everything the risen marrow needs, and nothing else. Sealed at the bell,
 // read after the ash.
@@ -40,13 +56,26 @@ pub struct Crypt {
     pub cursor: u64,
     pub current: u64,
     pub procs: [CryptProc; sched::PROC_N],
+    pub deaths_n: u64,
+    pub deaths: [Death; DEATH_N],
+}
+
+// init(): a fresh grave. At boot the crypt page must start empty — the
+// machine leaves all kinds of things lying around, and the morgue's book
+// must not read them as deaths. The rise never calls this: the book has
+// to outlive the kernel that wrote it.
+pub fn init() {
+    let base = CRYPT_ADDR + crate::vm::hhdm();
+    unsafe {
+        core::ptr::write_bytes(base as *mut u8, 0, 0x1000);
+    }
 }
 
 // The bell: the phantom rang it, the kernel dies in the middle of a
 // dispatch — and finishes the very same dispatch as the new marrow.
-pub fn toll() {
+pub fn toll(key: u8, bell: u64) {
     console::write(b"phoenix: the bell tolls, marrow dies\n");
-    seal();
+    seal(key, bell);
     sched::amnesia();
     crate::wipe_statics();
     console::amnesia();
@@ -57,8 +86,9 @@ pub fn toll() {
 }
 
 // seal(): the last breath. Everything rise() will need lands in the crypt
-// before the first organ is erased.
-fn seal() {
+// before the first organ is erased — and the morgue's book gets one more
+// line, written while the writer still exists.
+fn seal(key: u8, bell: u64) {
     let c = unsafe { crypt_mut() };
     c.hhdm = vm::hhdm();
     c.cr3 = vm::cr3_value();
@@ -69,6 +99,19 @@ fn seal() {
     c.cursor = console::cursor() as u64;
     sched::seal(&mut c.procs, &mut c.current);
     crate::seal_statics(c);
+    let at = c.deaths_n as usize;
+    if at < DEATH_N {
+        c.deaths[at] = Death {
+            key: key as u64,
+            bell,
+            step: c.step,
+            ossuary_step: c.ossuary_step,
+            lich: c.lich,
+            cursor: c.cursor,
+            rises: c.rebirths,
+        };
+        c.deaths_n += 1;
+    }
     c.magic = CRYPT_MAGIC;
 }
 
@@ -119,6 +162,29 @@ fn vault_report() {
         console::write(b"phoenix: the vault is ash, the graves are gone\n");
         boot::halt();
     }
+}
+
+// ledger(): the morgue's book, read by a living corpse — this is the
+// autopsy's death history. The crypt outlived every kernel that died
+// into it; the lines are still there.
+pub fn ledger() -> (u64, [Death; DEATH_N]) {
+    let c = unsafe {
+        ((CRYPT_ADDR + crate::vm::hhdm()) as *const Crypt)
+            .as_ref()
+            .unwrap()
+    };
+    (c.deaths_n, c.deaths)
+}
+
+// rebirths(): how many times this body has already risen. A counter organ
+// the autopsy shows with the rest.
+pub fn rebirths() -> u64 {
+    let c = unsafe {
+        ((CRYPT_ADDR + crate::vm::hhdm()) as *const Crypt)
+            .as_ref()
+            .unwrap()
+    };
+    c.rebirths
 }
 
 fn decimal(mut v: u64, buf: &mut [u8; 21]) -> &[u8] {

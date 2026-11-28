@@ -70,7 +70,7 @@ jobs:
           targets: x86_64-unknown-none
       - run: sudo apt-get update && sudo apt-get install -y xorriso qemu-system-x86
       - run: tools/requiem/forge.sh
-      - name: boot the iso, listen to the seance, ring the bell
+      - name: boot the iso, listen to the seance, ring the bell, open the corpse
         run: |
           qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
             -display none -serial file:serial.log -no-reboot -net none \
@@ -86,7 +86,7 @@ jobs:
           f.write(json.dumps({"execute": "qmp_capabilities"}) + "\n")
           f.flush()
           f.readline()
-          for name in "morgue" + "pqpq":
+          for name in "morgue" + "apqapqa":
               events = []
               events.append({"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": name}}})
               events.append({"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": name}}})
@@ -100,38 +100,64 @@ jobs:
           if grep -q "a fault stops the seance" serial.log; then
             grep -v "v=80" int.log | tail -30 || true
           fi
-          grep -q "necrosis 0.7.0 x86_64" serial.log
+          grep -q "necrosis 0.8.0 x86_64" serial.log
           grep -q "ossuary: the same body, the same grave" serial.log
           grep -q "ossuary: the vault is sealed, 3 bodies in 2 graves" serial.log
           grep -q "phantom: listening to the keys" serial.log
           grep -q "lich: two corpses walk at once" serial.log
           grep -q "seance: the second seance ends, the gravekeeper rests" serial.log
-          grep -q "necrosis requiem 0.7" serial.log
+          grep -q "necrosis requiem 0.8" serial.log
           grep -q "phantom hears: m:1" serial.log
           grep -q "phantom hears: u:5" serial.log
+          grep -q "phantom hears: a:7" serial.log
+          grep -q "autopsy: the corpse opens itself, rung by a:7" serial.log
+          grep -q "autopsy: deaths: none on record" serial.log
+          grep -q "slot 0: sleep sexton" serial.log
+          grep -q "slot 1: run phantom" serial.log
+          grep -q "ptes: sexton va=0x400000" serial.log
+          grep -q "ptes: vault va=0x32000000" serial.log
+          grep -q "board 1: req " serial.log
+          grep -q "board 2: req " serial.log
+          grep -q "autopsy: counters step=5" serial.log
           grep -c "phoenix: the bell tolls, marrow dies" serial.log | grep -qx 2
           grep -c "phoenix: the marrow is ash" serial.log | grep -qx 2
           grep -c "phoenix: the vault kept its dead" serial.log | grep -qx 2
           grep -c "phoenix: rise 1, the corpses never woke" serial.log | grep -qx 1
           grep -c "phoenix: rise 2, the corpses never woke" serial.log | grep -qx 1
+          grep -q "phantom hears: a:10" serial.log
+          grep -q "autopsy: deaths: 1 on record" serial.log
+          grep -q "death 1: bell=p:8 step=5 ossuary=5 lich=1 rises=0" serial.log
+          grep -q "phantom hears: a:13" serial.log
+          grep -q "autopsy: deaths: 2 on record" serial.log
+          grep -q "death 2: bell=p:11 step=5 ossuary=5 lich=1 rises=1" serial.log
+          grep -c "autopsy: the corpse opens itself" serial.log | grep -qx 3
           python3 -c 'lines = open("serial.log").read().splitlines()
           def at(s):
               return next(i for i, l in enumerate(lines) if s in l)
           order = [
               "phantom hears: e:6",
-              "phantom hears: p:7",
+              "phantom hears: a:7",
+              "autopsy: the corpse opens itself, rung by a:7",
+              "autopsy: deaths: none on record",
+              "phantom hears: p:8",
               "phoenix: the bell tolls, marrow dies",
               "phoenix: the marrow is ash",
               "phoenix: rise 1, the corpses never woke",
               "phoenix: the vault kept its dead",
-              "phantom hears: q:8",
-              "phantom hears: p:9",
+              "phantom hears: q:9",
+              "phantom hears: a:10",
+              "autopsy: deaths: 1 on record",
+              "death 1: bell=p:8 step=5 ossuary=5 lich=1 rises=0",
+              "phantom hears: p:11",
               "phoenix: rise 2, the corpses never woke",
-              "phantom hears: q:10",
+              "phantom hears: q:12",
+              "phantom hears: a:13",
+              "autopsy: deaths: 2 on record",
+              "death 2: bell=p:11 step=5 ossuary=5 lich=1 rises=1",
           ]
           marks = [at(s) for s in order]
           assert marks == sorted(marks), "the seance is out of order: " + str(marks)
-          print("phoenix: two deaths, two rises, the phantom never woke")'
+          print("autopsy: three incisions, two deaths in the crypt, the corpse talked")'
 
   requiem-release:
     if: startsWith(github.ref, 'refs/tags/requiem-')
@@ -147,6 +173,6 @@ jobs:
       - run: tools/requiem/forge.sh
       - uses: softprops/action-gh-release@v2
         with:
-          name: Requiem 0.7
-          body: 'phoenix: ядро умирает и встаёт поверх живых процессов — колокол p из кольца 3, крипт на 0x28000000 с кадрами обоих процессов, CR3, аллокаторами, досками и курсором консоли; GDT/IDT/TSS, куча, таблица процессов и счётчики стираются и восстанавливаются из крипта, TLB сбрасывается полной перезагрузкой CR3; тот же диспетч доводит кадр до iretq — phantom продолжает с той же команды, его счётчик идёт через смерть, а phoenix вычитывает блок из склепа через выжившие таблицы страниц; lich multi-seance и ossuary с дедупликацией в комплекте'
+          name: Requiem 0.8
+          body: 'autopsy: живое ядро вскрывает само себя по запросу — нож клавиша a из кольца 3; на столе таблица процессов в стиле V6 (состояние, роль, застывший кадр с rip/rsp/rax/rdi/rflags), записи страниц до листового PTE с флагами P/W/U/NX для семи органов, обе доски ouija с курсорами колец, счётчики и история смертей из крипта — книга морга, которую phoenix дописывает при каждом запечатывании и которая переживает смерть; экран отмывается и органы печатаются на чистой плите и в COM1; теория — Mach (идея, без единой строчки), весь код наш; в комплекте phoenix 0.7, lich multi-seance и ossuary с дедупликацией'
           files: necrosis.iso

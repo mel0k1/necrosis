@@ -69,6 +69,11 @@ pub fn role_of(slot: usize) -> u64 {
     proc_at(slot).role
 }
 
+// state_of(): the autopsy reads the V6 p_stat straight from the table.
+pub fn state_of(slot: usize) -> u64 {
+    proc_at(slot).state
+}
+
 pub fn set_role(slot: usize, role: u64) {
     proc_at(slot).role = role;
 }

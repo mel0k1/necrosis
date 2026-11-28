@@ -92,6 +92,17 @@ pub fn cursor() -> usize {
     unsafe { (*core::ptr::addr_of!(SCREEN)).as_ref().map_or(0, |s| s.cursor) }
 }
 
+// clear(): the autopsy lays the corpse on a clean slab. The pixels are the
+// kernel's to wash — the framebuffer keeps no secrets of its own.
+pub fn clear() {
+    wash(COAL);
+    unsafe {
+        if let Some(screen) = (*core::ptr::addr_of_mut!(SCREEN)).as_mut() {
+            screen.cursor = 0;
+        }
+    }
+}
+
 // revive(): the risen marrow finds the same framebuffer and continues at
 // the saved cursor — no wash, the dead kernel's last pixel stays.
 pub fn revive(framebuffer: &Framebuffer, response_revision: u64, at: usize) {

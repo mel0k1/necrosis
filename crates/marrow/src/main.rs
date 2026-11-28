@@ -12,6 +12,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use seance::transport::Board;
 use seance::{encode_tagged, decode_reply_tagged, Message, VERSION_9P};
 
+mod autopsy;
 mod boot;
 mod console;
 mod cpu;
@@ -39,12 +40,13 @@ pub extern "C" fn _start() -> ! {
         console::attach(framebuffer, boot::framebuffer_revision());
         attached = true;
     }
-    console::write(b"necrosis 0.7.0 x86_64\n");
+    console::write(b"necrosis 0.8.0 x86_64\n");
     console::write(b"requiem: the corpse breathes on its own\n");
     if !attached {
         console::write(b"no screen, the seance goes on voices only\n");
     }
     vm::init();
+    phoenix::init();
     cpu::init();
     cpu::init_pic();
     let shared = match vm::alloc_board(vm::BOARD_ADDR) {
@@ -109,7 +111,7 @@ fn board2_ref() -> Option<&'static Board> {
     Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
 }
 
-fn board_ref() -> Option<&'static Board> {
+pub(crate) fn board_ref() -> Option<&'static Board> {
     let frame_phys = BOARD_FRAME.load(Ordering::Acquire);
     if frame_phys == 0 {
         return None;
@@ -257,7 +259,7 @@ fn session_step() {
 }
 
 pub(crate) const OSSUARY_BLOCK_A: &[u8] = b"requiem: the corpse breathes on its own";
-const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 0.7";
+const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 0.8";
 
 fn write_score_hex(score: &[u8; 20]) {
     let hex = seance::venti::score_hex(score);
@@ -504,10 +506,30 @@ fn phantom_step() {
     console::write(&frame);
     console::write(b"\n");
     // The bell is 'p': the phoenix rings, marrow dies in mid-dispatch and
-    // finishes the very same dispatch risen.
+    // finishes the very same dispatch risen. The incision is 'a': the
+    // autopsy opens the living corpse on the spot. The count after the
+    // colon is the phantom's own — the kernel reads it, never keeps it.
     if frame[0] == b'p' {
-        phoenix::toll();
+        phoenix::toll(frame[0], bell_of(&frame));
     }
+    if frame[0] == b'a' {
+        autopsy::open(frame[0], bell_of(&frame));
+    }
+}
+
+// bell_of(): the phantom signs every echo with its own count — p:7, a:8.
+fn bell_of(frame: &[u8]) -> u64 {
+    if frame.len() < 3 || frame[1] != b':' {
+        return 0;
+    }
+    let mut v = 0u64;
+    for &b in &frame[2..] {
+        if !b.is_ascii_digit() {
+            break;
+        }
+        v = v * 10 + (b - b'0') as u64;
+    }
+    v
 }
 
 fn ask(board: &Board, tag: u16, msg: &Message) {
@@ -516,6 +538,16 @@ fn ask(board: &Board, tag: u16, msg: &Message) {
         console::serial(b"ouija: the question would not land\n");
         boot::halt();
     }
+}
+
+// organ_counters(): the counters the autopsy shows, straight from the
+// statics — read at the moment of the cut.
+pub(crate) fn organ_counters() -> (u64, u64, u64) {
+    (
+        STEP.load(Ordering::Relaxed),
+        OSSUARY_STEP.load(Ordering::Acquire),
+        LICH.load(Ordering::Acquire),
+    )
 }
 
 // seal_statics(): the phoenix's last read of marrow's own organs —
