@@ -70,7 +70,7 @@ jobs:
           targets: x86_64-unknown-none
       - run: sudo apt-get update && sudo apt-get install -y xorriso qemu-system-x86
       - run: tools/requiem/forge.sh
-      - name: boot the iso, listen to the seance, type at the driver
+      - name: boot the iso, listen to the seance, ring the bell
         run: |
           qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
             -display none -serial file:serial.log -no-reboot -net none \
@@ -78,7 +78,7 @@ jobs:
             -qmp unix:qmp.sock,server,nowait &
           QPID=$!
           sleep 8
-          python3 -c 'import json, socket
+          python3 -c 'import json, socket, time
           s = socket.socket(socket.AF_UNIX)
           s.connect("qmp.sock")
           f = s.makefile("rw")
@@ -86,28 +86,52 @@ jobs:
           f.write(json.dumps({"execute": "qmp_capabilities"}) + "\n")
           f.flush()
           f.readline()
-          events = []
-          for name in "morgue":
+          for name in "morgue" + "pqpq":
+              events = []
               events.append({"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": name}}})
               events.append({"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": name}}})
-          f.write(json.dumps({"execute": "input-send-event", "arguments": {"events": events}}) + "\n")
-          f.flush()
-          f.readline()'
+              f.write(json.dumps({"execute": "input-send-event", "arguments": {"events": events}}) + "\n")
+              f.flush()
+              f.readline()
+              time.sleep(1.5)'
           sleep 2
           kill $QPID || true
           cat serial.log
           if grep -q "a fault stops the seance" serial.log; then
             grep -v "v=80" int.log | tail -30 || true
           fi
-          grep -q "necrosis 0.6.0 x86_64" serial.log
+          grep -q "necrosis 0.7.0 x86_64" serial.log
           grep -q "ossuary: the same body, the same grave" serial.log
           grep -q "ossuary: the vault is sealed, 3 bodies in 2 graves" serial.log
           grep -q "phantom: listening to the keys" serial.log
           grep -q "lich: two corpses walk at once" serial.log
           grep -q "seance: the second seance ends, the gravekeeper rests" serial.log
-          grep -q "necrosis requiem 0.6" serial.log
-          grep -q "morgue" serial.log
-          echo "lich: two corpses walked at once, the phantom typed morgue from ring 3"
+          grep -q "necrosis requiem 0.7" serial.log
+          grep -q "phantom hears: m:1" serial.log
+          grep -q "phantom hears: u:5" serial.log
+          grep -c "phoenix: the bell tolls, marrow dies" serial.log | grep -qx 2
+          grep -c "phoenix: the marrow is ash" serial.log | grep -qx 2
+          grep -c "phoenix: the vault kept its dead" serial.log | grep -qx 2
+          grep -c "phoenix: rise 1, the corpses never woke" serial.log | grep -qx 1
+          grep -c "phoenix: rise 2, the corpses never woke" serial.log | grep -qx 1
+          python3 -c 'lines = open("serial.log").read().splitlines()
+          def at(s):
+              return next(i for i, l in enumerate(lines) if s in l)
+          order = [
+              "phantom hears: e:6",
+              "phantom hears: p:7",
+              "phoenix: the bell tolls, marrow dies",
+              "phoenix: the marrow is ash",
+              "phoenix: rise 1, the corpses never woke",
+              "phoenix: the vault kept its dead",
+              "phantom hears: q:8",
+              "phantom hears: p:9",
+              "phoenix: rise 2, the corpses never woke",
+              "phantom hears: q:10",
+          ]
+          marks = [at(s) for s in order]
+          assert marks == sorted(marks), "the seance is out of order: " + str(marks)
+          print("phoenix: two deaths, two rises, the phantom never woke")'
 
   requiem-release:
     if: startsWith(github.ref, 'refs/tags/requiem-')
@@ -123,6 +147,6 @@ jobs:
       - run: tools/requiem/forge.sh
       - uses: softprops/action-gh-release@v2
         with:
-          name: Requiem 0.6
-          body: 'lich multi-seance: два userland-процесса живут одновременно — планировщик из Unix V6 (rund, SRUN/SSLEEP, sleep/wakeup), квант без таймеров — сам вентиль int 0x80; кадр несёт все 15 GPR; SHA-1 теперь настоящий sha1block.c из Plan 9 (MIT 2021), вендоренный дословно; ossuary с дедупликацией и phantom, печатающий с клавиатуры, в комплекте'
+          name: Requiem 0.7
+          body: 'phoenix: ядро умирает и встаёт поверх живых процессов — колокол p из кольца 3, крипт на 0x28000000 с кадрами обоих процессов, CR3, аллокаторами, досками и курсором консоли; GDT/IDT/TSS, куча, таблица процессов и счётчики стираются и восстанавливаются из крипта, TLB сбрасывается полной перезагрузкой CR3; тот же диспетч доводит кадр до iretq — phantom продолжает с той же команды, его счётчик идёт через смерть, а phoenix вычитывает блок из склепа через выжившие таблицы страниц; lich multi-seance и ossuary с дедупликацией в комплекте'
           files: necrosis.iso
