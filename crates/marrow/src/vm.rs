@@ -109,10 +109,10 @@ pub fn allocator() -> (u64, u64, u64) {
 pub fn alloc_frame() -> Option<u64> {
     unsafe {
         let next = BUMP_PTR.checked_sub(0x1000)?;
-        BUMP_PTR = next;
         if next < BUMP_TOP - 0x10_0000 {
             return None;
         }
+        BUMP_PTR = next;
         let base = (HHDM + next) as *mut u8;
         core::ptr::write_bytes(base, 0, 0x1000);
         Some(next)
