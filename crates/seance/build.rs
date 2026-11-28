@@ -25,6 +25,11 @@ fn main() {
             "-mno-red-zone",
             "-mno-sse",
             "-mno-mmx",
+            // The organ runs bare-metal: no CET endbr64 (a #UD on a
+            // pre-Broadwell CPU), no unwind tables, base x86-64 only.
+            "-fcf-protection=none",
+            "-fno-asynchronous-unwind-tables",
+            "-march=x86-64",
         ]);
     }
 
