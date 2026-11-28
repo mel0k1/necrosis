@@ -16,84 +16,34 @@ pub struct VentiFrame {
     pub data: Vec<u8>,
 }
 
-fn sha1_round(w: &[u32; 80], state: &mut [u32; 5]) {
-    let (mut a, mut b, mut c, mut d, mut e) =
-        (state[0], state[1], state[2], state[3], state[4]);
-    let mut i = 0;
-    while i < 80 {
-        let (f, k) = if i < 20 {
-            ((b & c) | ((!b) & d), 0x5A827999u32)
-        } else if i < 40 {
-            (b ^ c ^ d, 0x6ED9EBA1)
-        } else if i < 60 {
-            ((b & c) | (b & d) | (c & d), 0x8F1BBCDC)
-        } else {
-            (b ^ c ^ d, 0xCA62C1D6)
-        };
-        let tmp = a
-            .rotate_left(5)
-            .wrapping_add(f)
-            .wrapping_add(e)
-            .wrapping_add(k)
-            .wrapping_add(w[i]);
-        e = d;
-        d = c;
-        c = b.rotate_left(30);
-        b = a;
-        a = tmp;
-        i += 1;
-    }
-    state[0] = state[0].wrapping_add(a);
-    state[1] = state[1].wrapping_add(b);
-    state[2] = state[2].wrapping_add(c);
-    state[3] = state[3].wrapping_add(d);
-    state[4] = state[4].wrapping_add(e);
+// The Plan 9 organ: the real compression core from libsec's sha1block.c,
+// vendored verbatim and compiled by build.rs. We do what Plan 9's own sha1()
+// wrapper does: pad the message here, then hand the 64-byte blocks over.
+extern "C" {
+    fn _sha1block(p: *const u8, len: u64, s: *mut u32);
 }
 
 pub fn sha1(data: &[u8]) -> Score {
+    let bits = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bits.to_be_bytes());
+
     let mut h: [u32; 5] = [
         0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0,
     ];
-    let mut offset = 0usize;
-    let mut block = [0u8; 64];
-    while offset + 64 <= data.len() {
-        block[..64].copy_from_slice(&data[offset..offset + 64]);
-        absorb(&block, &mut h);
-        offset += 64;
+    unsafe {
+        _sha1block(padded.as_ptr(), padded.len() as u64, h.as_mut_ptr());
     }
-    let tail = data.len() - offset;
-    block = [0u8; 64];
-    block[..tail].copy_from_slice(&data[offset..]);
-    block[tail] = 0x80;
-    if tail >= 56 {
-        absorb(&block, &mut h);
-        block = [0u8; 64];
-    }
-    let bits = (data.len() as u64).wrapping_mul(8);
-    block[56..60].copy_from_slice(&((bits >> 32) as u32).to_be_bytes());
-    block[60..64].copy_from_slice(&(bits as u32).to_be_bytes());
-    absorb(&block, &mut h);
     let mut score = [0u8; 20];
     for (i, word) in h.iter().enumerate() {
         score[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
     score
-}
-
-fn absorb(block: &[u8; 64], h: &mut [u32; 5]) {
-    let mut w = [0u32; 80];
-    for i in 0..16 {
-        w[i] = u32::from_be_bytes([
-            block[i * 4],
-            block[i * 4 + 1],
-            block[i * 4 + 2],
-            block[i * 4 + 3],
-        ]);
-    }
-    for i in 16..80 {
-        w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-    }
-    sha1_round(&w, h);
 }
 
 pub fn score_hex(score: &Score) -> [u8; 40] {
