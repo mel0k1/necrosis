@@ -21,7 +21,8 @@ const FILE_DENIZENS: u8 = 2;
 
 struct Heap;
 
-static mut POOL: [u8; 65536] = [0; 65536];
+const POOL_LEN: usize = 65536;
+static mut POOL: [u8; POOL_LEN] = [0; POOL_LEN];
 static mut POOL_AT: usize = 0;
 static mut FIDS: [u8; 16] = [FILE_NONE; 16];
 
@@ -32,7 +33,7 @@ unsafe impl GlobalAlloc for Heap {
         }
         let at = core::ptr::addr_of_mut!(POOL_AT).as_mut().unwrap();
         let spot = (*at + layout.align() - 1) & !(layout.align() - 1);
-        if spot + layout.size() > POOL.len() {
+        if spot + layout.size() > POOL_LEN {
             return core::ptr::null_mut();
         }
         *at = spot + layout.size();
@@ -147,8 +148,9 @@ pub extern "C" fn _sexton_entry(board_addr: usize) -> ! {
             if let Some((tag, msg)) = decode_request_tagged(&frame) {
                 let reply = serve(&msg);
                 let bytes = encode_tagged(tag, &reply);
-                board.take(&board.req);
-                board.post(&board.rsp, &bytes);
+                if board.post(&board.rsp, &bytes) {
+                    board.take(&board.req);
+                }
             } else {
                 board.take(&board.req);
             }
