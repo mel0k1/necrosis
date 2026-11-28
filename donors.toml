@@ -71,8 +71,8 @@ name = "KeyKOS, EROS, Coyotos lineage"
 born = 1975
 died = 2007
 license = "GPL-2.0"
-organ = "capability model"
-recipient = "seance"
+organ = "capability model, restart of a dead kernel over live userland"
+recipient = "seance, phoenix"
 
 [templeos]
 name = "TempleOS"
