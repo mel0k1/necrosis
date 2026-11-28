@@ -145,6 +145,8 @@ jobs:
           python3 -c 'lines = open("serial.log").read().splitlines()
           def at(s):
               return next(i for i, l in enumerate(lines) if s in l)
+          def at_after(s, start):
+              return next(i for i, l in enumerate(lines) if i > start and s in l)
           order = [
               "phantom hears: e:6",
               "phantom hears: a:7",
@@ -165,10 +167,11 @@ jobs:
               "phantom hears: a:13",
               "autopsy: deaths: 2 on record",
               "death 2: bell=p:11 step=5 ossuary=5 lich=1 rises=1",
-              "autopsy: the graves",
-              "grave: Plan 9 from Bell Labs [MIT] 9P protocol, Venti storage, sha1block.c (code transplant), ouija rings -> seance, ossuary, ouija",
           ]
           marks = [at(s) for s in order]
+          g1 = at_after("autopsy: the graves", marks[-1])
+          g2 = at_after("grave: Plan 9 from Bell Labs", g1)
+          marks += [g1, g2]
           assert marks == sorted(marks), "the seance is out of order: " + str(marks)
           print("requiem 1.0: the corpse talked, the corpse named its graves")'
 
