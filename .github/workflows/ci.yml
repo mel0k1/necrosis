@@ -97,23 +97,28 @@ jobs:
           sleep 2
           kill $QPID || true
           cat serial.log
-          if grep -q "a fault stops the seance" serial.log; then
+          if grep -q "cpu: fault " serial.log; then
             grep -v "v=80" int.log | tail -30 || true
           fi
-          grep -q "necrosis 1.0.0 x86_64" serial.log
+          grep -q "necrosis 1.1.0 x86_64" serial.log
+          grep -q "clock: 60 ticks" serial.log
+          grep -q "clock: 120 ticks" serial.log
           grep -q "ossuary: the same body, the same grave" serial.log
           grep -q "ossuary: the vault is sealed, 3 bodies in 2 graves" serial.log
           grep -q "phantom: listening to the keys" serial.log
           grep -q "lich: two corpses walk at once" serial.log
+          grep -q "clock: the phantom naps 300 ticks" serial.log
+          grep -q "clock: the sleeper woke after 300 ticks" serial.log
           grep -q "seance: the second seance ends, the gravekeeper rests" serial.log
-          grep -q "necrosis requiem 1.0" serial.log
+          grep -q "necrosis requiem 1.1" serial.log
           grep -q "pedigree: marrow <- MINIX 1, Research Unix Sixth Edition, TempleOS" serial.log
           grep -q "pedigree: seance <- Plan 9 from Bell Labs, Mach, KeyKOS and EROS" serial.log
           grep -q "pedigree: sexton <- our own soil, no donor to thank" serial.log
           grep -q "pedigree: vulture <- our own soil, no donor to thank" serial.log
           grep -q "pedigree: autopsy <- Mach" serial.log
           grep -q "pedigree: phoenix <- KeyKOS and EROS" serial.log
-          grep -c "^pedigree:" serial.log | grep -qx 11
+          grep -q "pedigree: clock <- Research Unix Sixth Edition" serial.log
+          grep -c "^pedigree:" serial.log | grep -qx 12
           grep -q "autopsy: the graves" serial.log
           grep -q "grave: Plan 9 from Bell Labs \[MIT\] 9P protocol, Venti storage, sha1block.c (code transplant), ouija rings -> seance, ossuary, ouija" serial.log
           grep -q "grave: TempleOS \[Public-Domain\] 8x8 font -> marrow" serial.log
@@ -142,12 +147,15 @@ jobs:
           grep -q "autopsy: deaths: 2 on record" serial.log
           grep -q "death 2: bell=p:11 step=5 ossuary=5 lich=1 rises=1" serial.log
           grep -c "autopsy: the corpse opens itself" serial.log | grep -qx 3
-          python3 -c 'lines = open("serial.log").read().splitlines()
+          python3 -c 'import re
+          lines = open("serial.log").read().splitlines()
           def at(s):
               return next(i for i, l in enumerate(lines) if s in l)
           def at_after(s, start):
               return next(i for i, l in enumerate(lines) if i > start and s in l)
           order = [
+              "clock: the phantom naps 300 ticks",
+              "clock: the sleeper woke after 300 ticks",
               "phantom hears: e:6",
               "phantom hears: a:7",
               "autopsy: the corpse opens itself, rung by a:7",
@@ -173,7 +181,11 @@ jobs:
           g2 = at_after("grave: Plan 9 from Bell Labs", g1)
           marks += [g1, g2]
           assert marks == sorted(marks), "the seance is out of order: " + str(marks)
-          print("requiem 1.0: the corpse talked, the corpse named its graves")'
+          nap = next(i for i, l in enumerate(lines) if "lich: two corpses walk at once" in l)
+          wake = next(i for i, l in enumerate(lines) if "the sleeper woke after 300 ticks" in l)
+          pulses = [l for l in lines[nap:wake] if re.match(r"clock: [0-9]+ ticks$", l)]
+          assert len(pulses) >= 4, "the nap was not five seconds: " + str(len(pulses))
+          print("requiem 1.1: the corpse talked, the clock kept the beat")'
 
   requiem-release:
     if: startsWith(github.ref, 'refs/tags/requiem-')
@@ -189,6 +201,6 @@ jobs:
       - run: tools/requiem/forge.sh
       - uses: softprops/action-gh-release@v2
         with:
-          name: Requiem 1.0
-          body: 'epitaph: система грузится, и по каждому органу видно, откуда он выкопан — donors.toml превращается в исходник ядра на сборке, и marrow при загрузке читает родословную: 11 органов, у каждого могила (marrow <- MINIX 1, Research Unix Sixth Edition, TempleOS; seance <- Plan 9, Mach, EROS; ...), а sexton и vulture честно помечены как выкопанные из собственной земли; вскрытие по клавише a показывает и сами могилы — донор, лицензия, что взято и куда пересажено, построчно; vulture в CI сверяет книгу и могилы: у каждого донора получатели совпадают с родословной, ни один орган не остался без записи; в комплекте autopsy 0.8 с книгой смертей из крипта, phoenix 0.7, lich multi-seance и ossuary с дедупликацией'
+          name: Requiem 1.1
+          body: 'clock: PIT тикает шестьдесят раз в секунду, как clock() в Unix V6, IRQ0 впервые приносит диспетчеру кадр из воздуха — вытеснение настоящее, спящие трупы просыпаются по будильнику из тиков, phantom отдаёт клавиатуру IRQ1 и больше не поллит порты, вентиль ошибок называет вектор, код и адрес, а crypt помнит тики сквозь смерть; epitaph: система грузится, и по каждому органу видно, откуда он выкопан — donors.toml превращается в исходник ядра на сборке, и marrow при загрузке читает родословную: 11 органов, у каждого могила (marrow <- MINIX 1, Research Unix Sixth Edition, TempleOS; seance <- Plan 9, Mach, EROS; ...), а sexton и vulture честно помечены как выкопанные из собственной земли; вскрытие по клавише a показывает и сами могилы — донор, лицензия, что взято и куда пересажено, построчно; vulture в CI сверяет книгу и могилы: у каждого донора получатели совпадают с родословной, ни один орган не остался без записи; в комплекте autopsy 0.8 с книгой смертей из крипта, phoenix 0.7, lich multi-seance и ossuary с дедупликацией'
           files: necrosis.iso
