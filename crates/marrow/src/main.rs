@@ -6,8 +6,9 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec;
 use core::alloc::{GlobalAlloc, Layout};
+use core::arch::asm;
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use seance::transport::Board;
 use seance::{encode_tagged, decode_reply_tagged, Message, VERSION_9P};
@@ -41,7 +42,7 @@ pub extern "C" fn _start() -> ! {
         console::attach(framebuffer, boot::framebuffer_revision());
         attached = true;
     }
-    console::write(b"necrosis 1.0.0 x86_64\n");
+    console::write(b"necrosis 1.1.0 x86_64\n");
     console::write(b"requiem: the corpse breathes on its own\n");
     if !attached {
         console::write(b"no screen, the seance goes on voices only\n");
@@ -51,6 +52,8 @@ pub extern "C" fn _start() -> ! {
     phoenix::init();
     cpu::init();
     cpu::init_pic();
+    cpu::init_apic();
+    cpu::init_pit();
     let frame = match vm::alloc_board(vm::BOARD_ADDR) {
         Some(frame) => frame,
         None => {
@@ -122,8 +125,8 @@ pub(crate) fn board_ref() -> Option<&'static Board> {
 }
 
 // dispatch(): the Lich gate. The corpse's frame lands in its slot, its role
-// decides who speaks, and the scheduler picks whoever walks next. Every
-// yield is a hand-off: the quantum is the gate itself.
+// decides who speaks, and the scheduler picks whoever walks next. The gate
+// calls it at every yield, the clock calls it from the air at every tick.
 #[unsafe(no_mangle)]
 pub extern "C" fn dispatch(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchFrame {
     let slot = sched::current();
@@ -136,8 +139,106 @@ pub extern "C" fn dispatch(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchFr
     if sched::take_pending() {
         return sched::frame_of(sched::current());
     }
-    let next = sched::pick(slot);
-    sched::frame_of(next)
+    loop {
+        let next = sched::pick(slot);
+        if sched::state_of(next) == sched::SRUN {
+            return sched::frame_of(next);
+        }
+        unsafe {
+            asm!("sti", "hlt", "cli", options(nostack));
+        }
+    }
+}
+
+static NAP: AtomicBool = AtomicBool::new(true);
+const KEYQ_LEN: usize = 32;
+static mut KEYQ: [u8; KEYQ_LEN] = [0; KEYQ_LEN];
+static mut KEYQ_HEAD: usize = 0;
+static mut KEYQ_TAIL: usize = 0;
+
+fn keyq_peek() -> Option<u8> {
+    unsafe {
+        let head = *core::ptr::addr_of_mut!(KEYQ_HEAD).as_mut().unwrap();
+        let tail = *core::ptr::addr_of_mut!(KEYQ_TAIL).as_mut().unwrap();
+        if head == tail {
+            None
+        } else {
+            Some(core::ptr::addr_of_mut!(KEYQ).as_mut().unwrap()[tail % KEYQ_LEN])
+        }
+    }
+}
+
+fn keyq_pop() {
+    unsafe {
+        let tail = core::ptr::addr_of_mut!(KEYQ_TAIL).as_mut().unwrap();
+        *tail += 1;
+    }
+}
+
+// clock_tick(): the pulse. IRQ0 lands here straight from the air; the
+// frame it interrupts belongs to whoever was walking, userland or the
+// idle grave. A userland frame goes through the dispatcher, so the
+// quantum is the tick now, and the dispatcher has seen a frame that no
+// gate handed it.
+#[unsafe(no_mangle)]
+pub extern "C" fn clock_tick(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchFrame {
+    cpu::eoi_master();
+    let now = sched::advance_tick();
+    if now % sched::TICK_HZ == 0 {
+        console::write(b"clock: ");
+        write_num(now);
+        console::write(b" ticks\n");
+    }
+    let mut spans = [0u64; sched::PROC_N];
+    if sched::tick_wake(now, &mut spans) > 0 {
+        for span in spans {
+            if span > 0 {
+                console::write(b"clock: the sleeper woke after ");
+                write_num(span);
+                console::write(b" ticks\n");
+            }
+        }
+    }
+    if unsafe { (*frame).cs } == cpu::USER_CODE as u64 {
+        dispatch(frame)
+    } else {
+        core::ptr::null()
+    }
+}
+
+// kbd_line(): IRQ1. The line speaks one scancode, the corpse that keeps
+// the keyboard is woken, and nobody polls the ports for nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn kbd_line(_frame: *mut cpu::SwitchFrame) {
+    cpu::eoi_master();
+    if cpu::inb(0x64) & 1 == 0 {
+        return;
+    }
+    let code = cpu::inb(0x60);
+    unsafe {
+        let head = *core::ptr::addr_of_mut!(KEYQ_HEAD).as_mut().unwrap();
+        let tail = *core::ptr::addr_of_mut!(KEYQ_TAIL).as_mut().unwrap();
+        if head - tail < KEYQ_LEN {
+            core::ptr::addr_of_mut!(KEYQ).as_mut().unwrap()[head % KEYQ_LEN] = code;
+            *core::ptr::addr_of_mut!(KEYQ_HEAD).as_mut().unwrap() = head + 1;
+            sched::wake_role(sched::ROLE_PHANTOM);
+        }
+    }
+}
+
+fn write_num(mut v: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    if v == 0 {
+        i -= 1;
+        buf[i] = b'0';
+    }
+    while v != 0 {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    console::write(&buf[i..]);
 }
 
 fn session_step() {
@@ -235,7 +336,7 @@ fn session_step() {
 }
 
 pub(crate) const OSSUARY_BLOCK_A: &[u8] = b"requiem: the corpse breathes on its own";
-const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 1.0";
+const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 1.1";
 
 fn write_score_hex(score: &[u8; 20]) {
     let hex = seance::venti::score_hex(score);
@@ -466,30 +567,47 @@ fn summon_phantom_and_lich() {
 }
 
 fn phantom_step() {
+    let slot = sched::current();
+    if NAP.swap(false, Ordering::Relaxed) {
+        console::write(b"clock: the phantom naps 300 ticks\n");
+        sched::sleep_ticks(slot, 5 * sched::TICK_HZ);
+        return;
+    }
     let board = match board2_ref() {
         Some(board) => board,
         None => return,
     };
     let frame = match board.peek(&board.rsp) {
         Some(frame) => frame.to_vec(),
-        None => return,
+        None => vec![],
     };
-    board.take(&board.rsp);
-    if frame.is_empty() {
-        return;
+    if !frame.is_empty() {
+        board.take(&board.rsp);
+        console::write(b"phantom hears: ");
+        console::write(&frame);
+        console::write(b"\n");
+        // The bell is 'p': the phoenix rings, marrow dies in mid-dispatch and
+        // finishes the very same dispatch risen. The incision is 'a': the
+        // autopsy opens the living corpse on the spot. The count after the
+        // colon is the phantom's own — the kernel reads it, never keeps it.
+        if frame[0] == b'p' {
+            phoenix::toll(frame[0], bell_of(&frame));
+        }
+        if frame[0] == b'a' {
+            autopsy::open(frame[0], bell_of(&frame));
+        }
     }
-    console::write(b"phantom hears: ");
-    console::write(&frame);
-    console::write(b"\n");
-    // The bell is 'p': the phoenix rings, marrow dies in mid-dispatch and
-    // finishes the very same dispatch risen. The incision is 'a': the
-    // autopsy opens the living corpse on the spot. The count after the
-    // colon is the phantom's own — the kernel reads it, never keeps it.
-    if frame[0] == b'p' {
-        phoenix::toll(frame[0], bell_of(&frame));
+    while let Some(code) = keyq_peek() {
+        if !board.post(&board.req, &[code]) {
+            break;
+        }
+        keyq_pop();
     }
-    if frame[0] == b'a' {
-        autopsy::open(frame[0], bell_of(&frame));
+    if board.req.head.load(Ordering::Acquire) == board.req.tail.load(Ordering::Acquire)
+        && board.rsp.head.load(Ordering::Acquire) == board.rsp.tail.load(Ordering::Acquire)
+        && keyq_peek().is_none()
+    {
+        sched::sleep(slot);
     }
 }
 
@@ -537,6 +655,7 @@ pub(crate) fn seal_statics(c: &mut phoenix::Crypt) {
     c.fb = boot::framebuffer().map_or(0, |f| core::ptr::from_ref(f) as u64);
     c.fb_rev = boot::framebuffer_revision();
     c.gate_top = GATE_TOP.load(Ordering::Acquire);
+    c.ticks = sched::ticks();
     unsafe {
         c.score_a = *core::ptr::addr_of!(OSSUARY_SCORE_A).as_ref().unwrap();
     }
@@ -551,6 +670,7 @@ pub(crate) fn wipe_statics() {
     BOARD_FRAME.store(0, Ordering::Relaxed);
     BOARD2_FRAME.store(0, Ordering::Relaxed);
     GATE_TOP.store(0, Ordering::Relaxed);
+    sched::set_ticks(0);
     unsafe {
         core::ptr::write_bytes(
             core::ptr::addr_of_mut!(OSSUARY_SCORE_A).as_mut().unwrap(),
@@ -571,6 +691,7 @@ pub(crate) fn revive_statics(c: &phoenix::Crypt) {
     BOARD_FRAME.store(c.board1, Ordering::Relaxed);
     BOARD2_FRAME.store(c.board2, Ordering::Relaxed);
     GATE_TOP.store(c.gate_top, Ordering::Relaxed);
+    sched::set_ticks(c.ticks);
     unsafe {
         core::ptr::addr_of_mut!(OSSUARY_SCORE_A)
             .as_mut()

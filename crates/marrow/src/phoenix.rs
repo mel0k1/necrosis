@@ -52,6 +52,7 @@ pub struct Crypt {
     pub step: u64,
     pub ossuary_step: u64,
     pub lich: u64,
+    pub ticks: u64,
     pub score_a: [u8; 20],
     pub cursor: u64,
     pub current: u64,
@@ -128,6 +129,8 @@ fn rise() {
     vm::revive(c.hhdm, c.cr3, c.bump_ptr, c.bump_top, c.low_ptr);
     cpu::init();
     cpu::init_pic();
+    cpu::init_apic();
+    cpu::init_pit();
     if c.fb == 0 {
         console::serial(b"phoenix: no screen in the crypt\n");
     } else {

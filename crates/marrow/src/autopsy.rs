@@ -182,6 +182,8 @@ fn organ_counters(bell: u64) {
     put_num(console::cursor() as u64);
     console::write(b" bells=");
     put_num(bell);
+    console::write(b" ticks=");
+    put_num(sched::ticks());
     console::write(b"\n");
 }
 
