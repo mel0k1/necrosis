@@ -5,14 +5,17 @@
 // sleep()/wakeup() as the only ways a corpse rests or rises. V6 called the
 // scan rund(); our equal-share choice of the first runnable slot replaces
 // its nice() priority arithmetic, noted here so nobody mistakes it for
-// upstream. The quantum is the gate itself: every int 0x80 hands the CPU
-// to the next runnable corpse, so no process ever spins unseen.
+// upstream. The gate yields on int 0x80 and the clock preempts at every
+// tick, so no process ever spins unseen.
 // Unix V6 is BSD-licensed since the 2002 Caldera letter; the morgue keeps
 // it in donors.toml under [unix-v6].
+
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::cpu::SwitchFrame;
 
 pub const PROC_N: usize = 2;
+pub const TICK_HZ: u64 = 60;
 
 // V6 proc states, verbatim numbers from /usr/sys/proc.h.
 pub const SNONE: u64 = 0; // empty slot
@@ -29,6 +32,8 @@ pub const ROLE_PHANTOM: u64 = 3;
 pub struct Proc {
     pub state: u64, // p_stat in V6
     pub role: u64,
+    pub alarm: u64, // the tick this corpse rises on, zero for an event sleep
+    pub span: u64,  // the nap it asked for, ticks
     pub frame: SwitchFrame, // the corpse's interrupted state
 }
 
@@ -37,12 +42,16 @@ pub struct Proc {
 pub struct CryptProc {
     pub state: u64,
     pub role: u64,
+    pub alarm: u64,
+    pub span: u64,
     pub frame: SwitchFrame,
 }
 
 static mut PROC: [Proc; PROC_N] = [Proc {
     state: SNONE,
     role: 0,
+    alarm: 0,
+    span: 0,
     frame: SwitchFrame {
         gpr: [0; 15],
         rip: 0,
@@ -52,6 +61,8 @@ static mut PROC: [Proc; PROC_N] = [Proc {
         ss: 0,
     },
 }; PROC_N];
+
+static TICKS: AtomicU64 = AtomicU64::new(0);
 
 static mut CURRENT: usize = 0;
 static mut PENDING: bool = false; // a summon happened, run the newborn next
@@ -98,12 +109,70 @@ pub fn summon(slot: usize, entry: u64, stack_top: u64, rflags: u64, arg: u64) {
 
 // sleep(): the V6 way for a corpse to rest until its board calls.
 pub fn sleep(slot: usize) {
-    proc_at(slot).state = SSLEEP;
+    let p = proc_at(slot);
+    p.state = SSLEEP;
+    p.alarm = 0;
+    p.span = 0;
 }
 
-// wakeup(): the V6 way for a rested corpse to rise.
+// sleep_ticks(): a timed rest, the V6 alarm bookkeeping from clock(): the
+// corpse states its span in ticks and clock_wake raises it when the count
+// runs out.
+pub fn sleep_ticks(slot: usize, span: u64) {
+    let p = proc_at(slot);
+    p.state = SSLEEP;
+    p.alarm = ticks() + span;
+    p.span = span;
+}
+
+// wakeup(): the V6 way for a rested corpse to rise. An alarm sleeper is
+// not disturbed: its rest belongs to the clock.
 pub fn wakeup(slot: usize) {
-    proc_at(slot).state = SRUN;
+    let p = proc_at(slot);
+    if p.state == SSLEEP && p.alarm == 0 {
+        p.state = SRUN;
+    }
+}
+
+// wake_role(): the IRQ line calls, every sleeping corpse of that role
+// rises.
+pub fn wake_role(role: u64) {
+    for slot in 0..PROC_N {
+        let p = proc_at(slot);
+        if p.role == role && p.state == SSLEEP && p.alarm == 0 {
+            p.state = SRUN;
+        }
+    }
+}
+
+// tick_wake(): clock() itself, the V6 scan over the alarms. Woken spans
+// land in `spans` for the caller to announce.
+pub fn tick_wake(now: u64, spans: &mut [u64; PROC_N]) -> usize {
+    let mut woken = 0;
+    for slot in 0..PROC_N {
+        spans[slot] = 0;
+        let p = proc_at(slot);
+        if p.state == SSLEEP && p.alarm != 0 && now >= p.alarm {
+            spans[slot] = p.span;
+            p.alarm = 0;
+            p.span = 0;
+            p.state = SRUN;
+            woken += 1;
+        }
+    }
+    woken
+}
+
+pub fn ticks() -> u64 {
+    TICKS.load(Ordering::Relaxed)
+}
+
+pub fn advance_tick() -> u64 {
+    TICKS.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+pub fn set_ticks(value: u64) {
+    TICKS.store(value, Ordering::Relaxed);
 }
 
 // seal(): the phoenix's last read of the table, straight into the crypt.
@@ -113,6 +182,8 @@ pub fn seal(procs: &mut [CryptProc; PROC_N], c_current: &mut u64) {
         procs[i] = CryptProc {
             state: p.state,
             role: p.role,
+            alarm: p.alarm,
+            span: p.span,
             frame: p.frame,
         };
     }
@@ -126,6 +197,8 @@ pub fn amnesia() {
         let p = proc_at(i);
         p.state = SNONE;
         p.role = 0;
+        p.alarm = 0;
+        p.span = 0;
         p.frame = SwitchFrame {
             gpr: [0; 15],
             rip: 0,
@@ -148,6 +221,8 @@ pub fn resurrect(procs: &[CryptProc; PROC_N], current: usize) {
         let p = proc_at(i);
         p.state = procs[i].state;
         p.role = procs[i].role;
+        p.alarm = procs[i].alarm;
+        p.span = procs[i].span;
         p.frame = procs[i].frame;
     }
     unsafe {
