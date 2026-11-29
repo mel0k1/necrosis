@@ -79,6 +79,9 @@ pub fn init() {
     tables.idt[0x21] = gate(kbd_bare as *const () as usize as u64, KERNEL_CODE, 0x8e);
     tables.idt[0xff] = gate(quiet_bare as *const () as usize as u64, KERNEL_CODE, 0x8e);
     tables.idt[0x80] = gate(seance, KERNEL_CODE, 0xee);
+    for (vector, handler) in PROCESSION_GATES {
+        tables.idt[vector] = gate(handler as *const () as usize as u64, KERNEL_CODE, 0xee);
+    }
     unsafe {
         load_gdt_idt(tables);
         // The selector goes in a full 8-byte slot: a 16-bit push (the `:x`
@@ -516,6 +519,108 @@ pub fn init_pit() {
 }
 
 const PIT_DIV: u16 = (1193182 / 60) as u16;
+
+// The procession gates: a corpse calls its own birth, its own death and
+// its own reap from ring 3, and the kernel answers in the same breath.
+// Same skeleton as the seance gate — the corpse's registers land on the
+// gate stack, the handler picks whoever walks next, and the chosen frame
+// is copied over the pushed one before the iret.
+type StubFn = extern "C" fn();
+const PROCESSION_GATES: [(usize, StubFn); 3] = [
+    (0x81, spawn_bare as StubFn),
+    (0x82, exit_bare as StubFn),
+    (0x83, wait_bare as StubFn),
+];
+
+macro_rules! procession_gate {
+    ($stub:ident, $handler:literal) => {
+        #[unsafe(naked)]
+        extern "C" fn $stub() {
+            core::arch::naked_asm!(
+                "push r15",
+                "push r14",
+                "push r13",
+                "push r12",
+                "push rbp",
+                "push rbx",
+                "push r11",
+                "push r10",
+                "push r9",
+                "push r8",
+                "push rdi",
+                "push rsi",
+                "push rdx",
+                "push rcx",
+                "push rax",
+                "lea rdi, [rsp]",
+                concat!("call ", $handler),
+                "test rax, rax",
+                "je 4f",
+                "mov rdx, [rax]",
+                "mov [rsp], rdx",
+                "mov rdx, [rax + 8]",
+                "mov [rsp + 8], rdx",
+                "mov rdx, [rax + 16]",
+                "mov [rsp + 16], rdx",
+                "mov rdx, [rax + 24]",
+                "mov [rsp + 24], rdx",
+                "mov rdx, [rax + 32]",
+                "mov [rsp + 32], rdx",
+                "mov rdx, [rax + 40]",
+                "mov [rsp + 40], rdx",
+                "mov rdx, [rax + 48]",
+                "mov [rsp + 48], rdx",
+                "mov rdx, [rax + 56]",
+                "mov [rsp + 56], rdx",
+                "mov rdx, [rax + 64]",
+                "mov [rsp + 64], rdx",
+                "mov rdx, [rax + 72]",
+                "mov [rsp + 72], rdx",
+                "mov rdx, [rax + 80]",
+                "mov [rsp + 80], rdx",
+                "mov rdx, [rax + 88]",
+                "mov [rsp + 88], rdx",
+                "mov rdx, [rax + 96]",
+                "mov [rsp + 96], rdx",
+                "mov rdx, [rax + 104]",
+                "mov [rsp + 104], rdx",
+                "mov rdx, [rax + 112]",
+                "mov [rsp + 112], rdx",
+                "mov rdx, [rax + 120]",
+                "mov [rsp + 120], rdx",
+                "mov rdx, [rax + 128]",
+                "mov [rsp + 128], rdx",
+                "mov rdx, [rax + 136]",
+                "mov [rsp + 136], rdx",
+                "mov rdx, [rax + 144]",
+                "mov [rsp + 144], rdx",
+                "mov rdx, [rax + 152]",
+                "mov [rsp + 152], rdx",
+                "4:",
+                "pop rax",
+                "pop rcx",
+                "pop rdx",
+                "pop rsi",
+                "pop rdi",
+                "pop r8",
+                "pop r9",
+                "pop r10",
+                "pop r11",
+                "pop rbx",
+                "pop rbp",
+                "pop r12",
+                "pop r13",
+                "pop r14",
+                "pop r15",
+                "iretq"
+            );
+        }
+    };
+}
+
+procession_gate!(spawn_bare, "spawn_gate");
+procession_gate!(exit_bare, "exit_gate");
+procession_gate!(wait_bare, "wait_gate");
 
 // init_apic(): the local gate between the 8259 and the core. The LAPIC
 // ships enabled with LINT0 masked, so the legacy line never reaches the
