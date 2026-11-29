@@ -63,6 +63,17 @@ fn outb(port: u16, v: u8) {
     }
 }
 
+// inw(): the legacy queue-num register is a 16-bit field, and the device
+// answers zero to any wider access — a 32-bit read here once cost the
+// morgue a whole burial.
+fn inw(port: u16) -> u16 {
+    let v: u16;
+    unsafe {
+        asm!("in ax, dx", out("ax") v, in("dx") port, options(nomem, nostack, preserves_flags));
+    }
+    v
+}
+
 fn outw(port: u16, v: u16) {
     unsafe {
         asm!("out dx, ax", in("ax") v, in("dx") port, options(nomem, nostack, preserves_flags));
@@ -140,7 +151,7 @@ impl Disk {
         outb(bar + 0x12, 1 | 2);
         outl(bar + 0x04, 0);
         outw(bar + 0x0e, 0);
-        let qnum = inl(bar + 0x0c).min(1024);
+        let qnum = inw(bar + 0x0c) as u32;
         outl(bar + 0x08, (hand.queue_phys >> 12) as u32);
         outb(bar + 0x12, 1 | 2 | 4);
         let sectors = inl(bar + 0x14);
@@ -174,12 +185,15 @@ impl Disk {
             core::ptr::write_volatile(slot.add(4) as *mut u32, 0);
             core::ptr::write_volatile(slot.add(8) as *mut u64, sector);
 
-            let desc = |i: usize| self.queue_off(i * 16) as *mut u64;
+            let desc = |i: usize| self.queue_off(i * 16);
+            // The split descriptor: addr u64, len u32, flags u16, next u16 —
+            // sixteen bytes, and every offset below is in bytes.
             let write_desc = |i: usize, addr: u64, len: u32, flags: u16, next: u16| {
-                core::ptr::write_volatile(desc(i), addr);
-                core::ptr::write_volatile(desc(i).add(8) as *mut u32, len);
+                let base = desc(i);
+                core::ptr::write_volatile(base as *mut u64, addr);
+                core::ptr::write_volatile(base.add(8) as *mut u32, len);
                 let word = (next as u32) << 16 | flags as u32;
-                core::ptr::write_volatile(desc(i).add(16) as *mut u32, word);
+                core::ptr::write_volatile(base.add(12) as *mut u32, word);
             };
             let data_flags = match kind {
                 VIRTIO_BLK_T_OUT => 1u16, // the device reads the body, then chains

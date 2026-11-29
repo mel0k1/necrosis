@@ -360,9 +360,10 @@ unsafe fn dance_step(board4: &Board, board5: &Board, arena: &mut Arena) {
                 }
                 *core::ptr::addr_of_mut!(DANCE_FOUND).as_mut().unwrap() = found;
                 if found {
-                    // The whole sector comes back; the book knows the true
-                    // length but the kernel checks the hash of what it gets.
-                    *core::ptr::addr_of_mut!(DANCE_LEN).as_mut().unwrap() = SECTOR;
+                    // The length prefix and the body fit the first chunk:
+                    // bodies stay under the wire, the sector keeps the rest
+                    // of its space quiet.
+                    *core::ptr::addr_of_mut!(DANCE_LEN).as_mut().unwrap() = CHUNK_CAP;
                     next(P_BODY_READ);
                 } else {
                     let btype = *core::ptr::addr_of!(DANCE_BTYPE).as_ref().unwrap();
@@ -398,25 +399,42 @@ unsafe fn dance_step(board4: &Board, board5: &Board, arena: &mut Arena) {
             (*body)[done..done + data.len()].copy_from_slice(&data);
             let done = done + data.len();
             *core::ptr::addr_of_mut!(DANCE_DONE).as_mut().unwrap() = done;
-            if done < SECTOR {
+            let len = *core::ptr::addr_of!(DANCE_LEN).as_ref().unwrap();
+            if done < len {
                 next(P_BODY_READ);
             } else {
-                // The whole sector came back: hand the body to the kernel,
-                // keep a copy in the cache.
+                // The length prefix names the body's end: hand exactly the
+                // body to the kernel, keep a copy in the cache.
                 let score = *core::ptr::addr_of!(DANCE_SCORE).as_ref().unwrap();
                 let btype = *core::ptr::addr_of!(DANCE_BTYPE).as_ref().unwrap();
                 let body = core::ptr::addr_of!(DANCE_BODY).as_ref().unwrap();
-                let reply = encode_venti(VR_READ_DISK | REPLY_FLAG, btype, &score, &body[..]);
+                let n = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
+                if n + 4 > len {
+                    dance_fail(board5, btype, &score, b"the grave lies about its length");
+                    next(P_CLUNK);
+                    return;
+                }
+                let reply = encode_venti(
+                    VR_READ_DISK | REPLY_FLAG,
+                    btype,
+                    &score,
+                    &body[4..4 + n],
+                );
                 while !board5.post(&board5.rsp, &reply) {}
-                arena.bury(&body[..]);
+                arena.bury(&body[4..4 + n]);
                 next(P_CLUNK);
             }
         }
         (P_BOOK_WRITE, Message::WriteReply { .. }) => {
-            // The book remembers: the cache follows the disk.
+            // The book remembers: the cache follows the disk, and the
+            // kernel gets its buried score — an answer, not silence.
             let body = core::ptr::addr_of!(DANCE_BODY).as_ref().unwrap();
             let len = *core::ptr::addr_of!(DANCE_LEN).as_ref().unwrap();
             arena.bury(&body[..len]);
+            let score = *core::ptr::addr_of!(DANCE_SCORE).as_ref().unwrap();
+            let btype = *core::ptr::addr_of!(DANCE_BTYPE).as_ref().unwrap();
+            let reply = encode_venti(VR_BURY_DISK | REPLY_FLAG, btype, &score, &[]);
+            while !board5.post(&board5.rsp, &reply) {}
             next(P_CLUNK);
         }
         (P_CLUNK, Message::Clunk { .. }) => {
@@ -457,11 +475,17 @@ unsafe fn disk_vrpc(board5: &Board, frame: &[u8], arena: &mut Arena) {
             // the cache follows it — a cache that answers instead of the
             // disk is a crypt that lies.
             let score = sha1(&ask.data);
-            if ask.data.len() > SECTOR {
+            if ask.data.len() + 4 > SECTOR {
                 dance_fail(board5, ask.btype, &score, b"the body does not fit a grave");
                 return;
             }
-            dance_start(VR_BURY_DISK, ask.btype, &score, &ask.data);
+            // The grave keeps the body behind its own length: four bytes
+            // of count, then the body itself — the reader never has to
+            // guess where a body ends.
+            let mut framed = alloc::vec![0u8; ask.data.len() + 4];
+            framed[..4].copy_from_slice(&(ask.data.len() as u32).to_le_bytes());
+            framed[4..].copy_from_slice(&ask.data);
+            dance_start(VR_BURY_DISK, ask.btype, &score, &framed);
         }
         VR_READ_DISK => {
             dance_start(VR_READ_DISK, ask.btype, &ask.score, &[]);
