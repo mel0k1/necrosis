@@ -9,10 +9,12 @@ pub const PT_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 
 pub const BOARD_ADDR: u64 = 0x3000_0000;
 pub const BOARD2_ADDR: u64 = 0x3100_0000;
+pub const BOARD3_ADDR: u64 = 0x3300_0000;
 pub const OSSUARY_ADDR: u64 = 0x3200_0000;
 pub const OSSUARY_PAGES: u64 = 16;
 pub const STACK_TOP: u64 = 0x7000_0000;
 pub const STACK2_TOP: u64 = 0x6000_0000;
+pub const STACK3_TOP: u64 = 0x5000_0000;
 pub const STACK_PAGES: u64 = 8;
 
 static mut BUMP_TOP: u64 = 0;
@@ -100,6 +102,45 @@ pub fn revive(hhdm: u64, cr3: u64, bump_ptr: u64, bump_top: u64, low_ptr: u64) {
 
 pub fn cr3_value() -> u64 {
     unsafe { CR3 }
+}
+
+// new_space(): the procession's ground for a newborn. A fresh PML4 with
+// the kernel's higher half shared in — the corpse and everything it needs
+// to see of marrow — and the user half empty, so the newborn's ELF, board
+// and stack land on its own pages instead of over a living corpse's.
+// Returns the space the caller came from.
+pub fn new_space() -> Option<u64> {
+    let pml4 = alloc_frame()?;
+    unsafe {
+        let old = (CR3 + HHDM) as *const u64;
+        let fresh = (pml4 + HHDM) as *mut u64;
+        for i in 256..512usize {
+            fresh.add(i).write_volatile(old.add(i).read_volatile());
+        }
+        let prev = CR3;
+        CR3 = pml4;
+        asm!("mov cr3, {}", in(reg) pml4, options(nostack, preserves_flags));
+        Some(prev)
+    }
+}
+
+// back_to(): the procession is done building, the kernel walks home.
+pub fn back_to(prev: u64) {
+    unsafe {
+        CR3 = prev;
+        asm!("mov cr3, {}", in(reg) prev, options(nostack, preserves_flags));
+    }
+}
+
+// use_space(): put the dispatcher's chosen corpse under its own ground.
+// The switch is skipped when the kernel already stands there.
+pub fn use_space(cr3: u64) {
+    unsafe {
+        if CR3 != cr3 && cr3 != 0 {
+            CR3 = cr3;
+            asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
+        }
+    }
 }
 
 pub fn allocator() -> (u64, u64, u64) {
