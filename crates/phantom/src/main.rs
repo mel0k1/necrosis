@@ -33,35 +33,6 @@ unsafe impl GlobalAlloc for Heap {
 #[global_allocator]
 static HEAP: Heap = Heap;
 
-const STATUS: u16 = 0x64;
-const DATA: u16 = 0x60;
-
-fn status() -> u8 {
-    let value: u8;
-    unsafe {
-        asm!(
-            "in al, dx",
-            out("al") value,
-            in("dx") STATUS,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
-    value
-}
-
-fn data() -> u8 {
-    let value: u8;
-    unsafe {
-        asm!(
-            "in al, dx",
-            out("al") value,
-            in("dx") DATA,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
-    value
-}
-
 fn key_ascii(make: u8) -> Option<u8> {
     let ascii = match make {
         0x02 => b'1',
@@ -115,39 +86,33 @@ pub extern "C" fn _phantom_entry(board_addr: usize) -> ! {
     let board = unsafe { &*(board_addr as *const Board) };
     let mut extended = false;
     loop {
-        if status() & 1 == 0 {
-            // No key in the buffer: hand the CPU through the gate so the
-            // other corpse can walk. A phantom never spins unseen.
-            unsafe {
-                asm!("int 0x80");
-            }
-            continue;
-        }
-        let code = data();
-        if code == 0xE0 {
-            extended = true;
-            continue;
-        }
-        let released = code & 0x80 != 0;
-        let make = code & 0x7F;
-        if extended {
-            extended = false;
-            continue;
-        }
-        if released {
-            continue;
-        }
-        if let Some(ascii) = key_ascii(make) {
-            let mut buf = [0u8; 12];
-            let at = ring(ascii, &mut buf);
-            while !board.post(&board.rsp, &buf[at..]) {
-                unsafe {
-                    asm!("int 0x80");
+        let code = board
+            .peek(&board.req)
+            .and_then(|frame| if frame.is_empty() { None } else { Some(frame[0]) });
+        if let Some(code) = code {
+            board.take(&board.req);
+            if code == 0xE0 {
+                extended = true;
+            } else if extended {
+                extended = false;
+            } else {
+                let released = code & 0x80 != 0;
+                let make = code & 0x7F;
+                if !released {
+                    if let Some(ascii) = key_ascii(make) {
+                        let mut buf = [0u8; 12];
+                        let at = ring(ascii, &mut buf);
+                        while !board.post(&board.rsp, &buf[at..]) {
+                            unsafe {
+                                asm!("int 0x80");
+                            }
+                        }
+                    }
                 }
             }
-            unsafe {
-                asm!("int 0x80");
-            }
+        }
+        unsafe {
+            asm!("int 0x80");
         }
     }
 }
