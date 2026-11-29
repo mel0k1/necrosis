@@ -9,6 +9,8 @@
 // the vault and the corpses' pages are the graveyard's ground: the kernel
 // dies on it, never of it. The corpses never wake.
 
+use core::sync::atomic::Ordering;
+
 use crate::boot;
 use crate::cpu;
 use crate::sched::{self, CryptProc};
@@ -49,8 +51,10 @@ pub struct Crypt {
     pub gate_top: u64,
     pub board1: u64,
     pub board2: u64,
+    pub board3: u64,
     pub step: u64,
     pub ossuary_step: u64,
+    pub acolyte_step: u64,
     pub lich: u64,
     pub ticks: u64,
     pub score_a: [u8; 20],
@@ -165,6 +169,27 @@ fn vault_report() {
         console::write(b"phoenix: the vault is ash, the graves are gone\n");
         boot::halt();
     }
+}
+
+// book_exit(): the morgue's book grows a line from inside a living corpse.
+// exit() buries its own slot and writes the record here — the same ledger
+// the phoenix seals its deaths into, the key says who died and why.
+pub fn book_exit(status: u64) {
+    let c = unsafe { crypt_mut() };
+    let at = c.deaths_n as usize;
+    if at >= DEATH_N {
+        return;
+    }
+    c.deaths[at] = Death {
+        key: b'x' as u64,
+        bell: status,
+        step: crate::STEP.load(Ordering::Relaxed),
+        ossuary_step: crate::OSSUARY_STEP.load(Ordering::Relaxed),
+        lich: crate::LICH.load(Ordering::Relaxed),
+        cursor: crate::console::cursor() as u64,
+        rises: c.rebirths,
+    };
+    c.deaths_n += 1;
 }
 
 // ledger(): the morgue's book, read by a living corpse — this is the

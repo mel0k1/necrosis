@@ -52,7 +52,9 @@ fn state_name(state: u64) -> &'static [u8] {
     match state {
         sched::SNONE => b"none",
         sched::SRUN => b"run",
-        _ => b"sleep",
+        sched::SSLEEP => b"sleep",
+        sched::SZOMB => b"zomb",
+        _ => b"none",
     }
 }
 
@@ -61,6 +63,7 @@ fn role_name(role: u64) -> &'static [u8] {
         sched::ROLE_SEXTON => b"sexton",
         sched::ROLE_OSSUARY => b"ossuary",
         sched::ROLE_PHANTOM => b"phantom",
+        sched::ROLE_ACOLYTE => b"acolyte",
         _ => b"none",
     }
 }
@@ -137,12 +140,13 @@ fn organ_pages() {
     }
 }
 
-// organ_boards(): both ouija boards with their ring cursors — where the
+// organ_boards(): all ouija boards with their ring cursors — where the
 // questions and answers stand right now.
 fn organ_boards() {
     console::write(b"autopsy: the boards\n");
     board_line(1, crate::board_ref());
     board_line(2, crate::board2_ref());
+    board_line(3, crate::board3_ref());
 }
 
 fn board_line(n: u64, board: Option<&Board>) {

@@ -32,6 +32,9 @@ static BOARD2_FRAME: AtomicU64 = AtomicU64::new(0);
 static OSSUARY_STEP: AtomicU64 = AtomicU64::new(1);
 static LICH: AtomicU64 = AtomicU64::new(0);
 static GATE_TOP: AtomicU64 = AtomicU64::new(0);
+static BOARD3_FRAME: AtomicU64 = AtomicU64::new(0);
+static ACOLYTE_STEP: AtomicU64 = AtomicU64::new(1);
+static REAPED: AtomicBool = AtomicBool::new(false);
 static mut OSSUARY_SCORE_A: [u8; 20] = [0; 20];
 
 #[no_mangle]
@@ -42,7 +45,7 @@ pub extern "C" fn _start() -> ! {
         console::attach(framebuffer, boot::framebuffer_revision());
         attached = true;
     }
-    console::write(b"necrosis 1.1.0 x86_64\n");
+    console::write(b"necrosis 1.2.0 x86_64\n");
     console::write(b"requiem: the corpse breathes on its own\n");
     if !attached {
         console::write(b"no screen, the seance goes on voices only\n");
@@ -108,7 +111,7 @@ pub extern "C" fn _start() -> ! {
     cpu::enter_user(entry, vm::STACK_TOP, vm::BOARD_ADDR);
 }
 
-fn board2_ref() -> Option<&'static Board> {
+pub(crate) fn board2_ref() -> Option<&'static Board> {
     let frame_phys = BOARD2_FRAME.load(Ordering::Acquire);
     if frame_phys == 0 {
         return None;
@@ -118,6 +121,14 @@ fn board2_ref() -> Option<&'static Board> {
 
 pub(crate) fn board_ref() -> Option<&'static Board> {
     let frame_phys = BOARD_FRAME.load(Ordering::Acquire);
+    if frame_phys == 0 {
+        return None;
+    }
+    Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
+}
+
+pub(crate) fn board3_ref() -> Option<&'static Board> {
+    let frame_phys = BOARD3_FRAME.load(Ordering::Acquire);
     if frame_phys == 0 {
         return None;
     }
@@ -134,20 +145,153 @@ pub extern "C" fn dispatch(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchFr
     match sched::role_of(slot) {
         sched::ROLE_SEXTON => session_step(),
         sched::ROLE_OSSUARY => ossuary_step(),
+        sched::ROLE_ACOLYTE => helper_step(),
         _ => phantom_step(),
     }
+    schedule(slot)
+}
+
+// schedule(): the tail every gate shares. A pending summon outranks the
+// round — the newborn runs on the next iret, on its own ground. Otherwise
+// the V6 scan picks the next runnable corpse, and the kernel steps onto
+// that corpse's ground before handing the CPU over.
+fn schedule(saved: usize) -> *const cpu::SwitchFrame {
     if sched::take_pending() {
-        return sched::frame_of(sched::current());
+        let born = sched::current();
+        vm::use_space(sched::cr3_of(born));
+        return sched::frame_of(born);
     }
     loop {
-        let next = sched::pick(slot);
+        let next = sched::pick(saved);
         if sched::state_of(next) == sched::SRUN {
+            vm::use_space(sched::cr3_of(next));
             return sched::frame_of(next);
         }
         unsafe {
             asm!("sti", "hlt", "cli", options(nostack));
         }
     }
+}
+
+// spawn_gate(): int 0x81 from ring 3, the Plan 9 rfork thought in our own
+// shape — the corpse itself calls for a helper, marrow builds the newborn
+// its own ground, lays the ELF out there, hands it a board and the first
+// free slot, and the caller reads its child's slot in rax. The newborn
+// runs on the very next iret, the parent waits its turn.
+#[unsafe(no_mangle)]
+pub extern "C" fn spawn_gate(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchFrame {
+    let slot = sched::current();
+    sched::save(slot, unsafe { &*frame });
+    let kind = unsafe { (*frame).gpr[4] };
+    let child = spawn_acolyte(kind, slot);
+    sched::frame_mut(slot).gpr[0] = child as u64;
+    schedule(slot)
+}
+
+fn spawn_acolyte(kind: u64, parent: usize) -> usize {
+    if kind != 1 {
+        console::serial(b"procession: no such kind\n");
+        boot::halt();
+    }
+    let slot = match sched::find_free() {
+        Some(slot) => slot,
+        None => {
+            console::serial(b"procession: the table is full\n");
+            boot::halt();
+        }
+    };
+    let prev = match vm::new_space() {
+        Some(prev) => prev,
+        None => {
+            console::serial(b"procession: no ground for a new space\n");
+            boot::halt();
+        }
+    };
+    let entry = match vm::load_elf(SEXTON) {
+        Some(entry) => entry,
+        None => {
+            console::serial(b"acolyte: unreadable corpse\n");
+            boot::halt();
+        }
+    };
+    if !vm::alloc_stack_at(vm::STACK3_TOP) {
+        console::serial(b"acolyte: no stack to rise on\n");
+        boot::halt();
+    }
+    let frame_phys = match vm::alloc_board(vm::BOARD3_ADDR) {
+        Some(frame) => frame,
+        None => {
+            console::serial(b"ouija: no page for the acolyte's board\n");
+            boot::halt();
+        }
+    };
+    BOARD3_FRAME.store(frame_phys, Ordering::Release);
+    unsafe {
+        (*((frame_phys + vm::hhdm()) as *mut Board)).init();
+    }
+    sched::set_role(slot, sched::ROLE_ACOLYTE);
+    sched::summon(slot, entry, vm::STACK3_TOP, 0x202, vm::BOARD3_ADDR);
+    sched::set_parent(slot, parent);
+    vm::back_to(prev);
+    console::write(b"procession: the acolyte rises in slot ");
+    write_num(slot as u64);
+    console::write(b"\n");
+    slot
+}
+
+// exit_gate(): int 0x82. The corpse buries itself: SZOMB in its slot, its
+// status where wait() will find it, one line in the morgue's book written
+// from inside, the parent woken from its vigil. The gate never returns to
+// the caller.
+#[unsafe(no_mangle)]
+pub extern "C" fn exit_gate(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchFrame {
+    let slot = sched::current();
+    sched::save(slot, unsafe { &*frame });
+    let status = unsafe { (*frame).gpr[4] };
+    sched::bury(slot, status);
+    phoenix::book_exit(status);
+    sched::wake_role(sched::ROLE_SEXTON);
+    console::write(b"procession: slot ");
+    write_num(slot as u64);
+    console::write(b" is buried with status ");
+    write_num(status);
+    console::write(b"\n");
+    schedule(slot)
+}
+
+// wait_gate(): int 0x83, the V6 wait(). A zombie of the caller's gives the
+// caller its status in rax and its slot in rdx; none yet, and the parent
+// sleeps the vigil — exit() wakes it.
+#[unsafe(no_mangle)]
+pub extern "C" fn wait_gate(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchFrame {
+    let slot = sched::current();
+    sched::save(slot, unsafe { &*frame });
+    match sched::find_zombie(slot) {
+        Some((child, status)) => {
+            sched::reap(child);
+            REAPED.store(true, Ordering::Relaxed);
+            console::write(b"procession: slot ");
+            write_num(slot as u64);
+            console::write(b" reaps slot ");
+            write_num(child as u64);
+            console::write(b", status ");
+            write_num(status);
+            console::write(b"\n");
+            sched::frame_mut(slot).gpr[0] = status;
+            sched::frame_mut(slot).gpr[2] = child as u64;
+        }
+        None => {
+            console::write(b"procession: slot ");
+            write_num(slot as u64);
+            console::write(b" stands vigil\n");
+            sched::sleep(slot);
+            // The vigil ends when exit() rings: come home empty-handed,
+            // the parent retries on its next quiet pass.
+            sched::frame_mut(slot).gpr[0] = 0;
+            sched::frame_mut(slot).gpr[2] = 0;
+        }
+    }
+    schedule(slot)
 }
 
 static NAP: AtomicBool = AtomicBool::new(true);
@@ -248,7 +392,15 @@ fn session_step() {
     };
     let bytes = match board.peek(&board.rsp) {
         Some(bytes) => bytes.to_vec(),
-        None => return,
+        None => {
+            // The vigil is over only when the wait gate says so: the last
+            // word of the procession, then the gravekeeper rests.
+            if REAPED.load(Ordering::Relaxed) && STEP.load(Ordering::Relaxed) == 8 {
+                console::write(b"procession: the helper is reaped, the grave is closed\n");
+                sched::sleep(0);
+            }
+            return;
+        }
     };
     board.take(&board.rsp);
     let reply = match decode_reply_tagged(&bytes) {
@@ -315,12 +467,46 @@ fn session_step() {
         }
         (5, Message::Clunk { .. }) => {
             console::write(b"seance: the gravekeeper answered\n");
-            sched::sleep(0);
             if LICH.load(Ordering::Acquire) == 0 {
+                sched::sleep(0);
                 summon_ossuary();
             } else {
-                console::write(b"seance: the second seance ends, the gravekeeper rests\n");
+                console::write(b"seance: the procession is called\n");
+                ask(
+                    &board,
+                    6,
+                    &Message::Walk {
+                        fid: 1,
+                        newfid: 2,
+                        path: vec![String::from("procession")],
+                    },
+                );
+                STEP.store(6, Ordering::Relaxed);
             }
+        }
+        (6, Message::Walk { .. }) => {
+            console::write(b"procession: the sexton walks to the procession\n");
+            ask(
+                &board,
+                7,
+                &Message::Read {
+                    fid: 2,
+                    offset: 0,
+                    count: 64,
+                },
+            );
+            STEP.store(7, Ordering::Relaxed);
+        }
+        (7, Message::ReadReply { data }) => {
+            console::write(b"procession: ");
+            console::write(&data);
+            ask(&board, 8, &Message::Clunk { fid: 2 });
+            STEP.store(8, Ordering::Relaxed);
+        }
+        (8, Message::Clunk { .. }) => {
+            // No sleep here: the wait gate owns the vigil, and a sleep
+            // after the exit's wake would swallow it whole.
+            console::write(b"procession: the sexton keeps the vigil\n");
         }
         (_, Message::Error { text }) => {
             console::write(b"seance: ");
@@ -335,8 +521,118 @@ fn session_step() {
     }
 }
 
+// helper_step(): the seance with the acolyte. The kernel client drives the
+// same five exchanges the gravekeeper serves, on the acolyte's own board —
+// the watch that ends with the acolyte's self-burial.
+fn helper_step() {
+    let board = match board3_ref() {
+        Some(board) => board,
+        None => return,
+    };
+    let bytes = match board.peek(&board.rsp) {
+        Some(bytes) => bytes.to_vec(),
+        None => {
+            if ACOLYTE_STEP.load(Ordering::Relaxed) == 1
+                && board.req.head.load(Ordering::Acquire)
+                    == board.req.tail.load(Ordering::Acquire)
+            {
+                let call = encode_tagged(
+                    1,
+                    &Message::Version {
+                        msize: seance::transport::MAX_MSG as u32,
+                        version: String::from(VERSION_9P),
+                    },
+                );
+                if !board.post(&board.req, &call) {
+                    console::serial(b"ouija: the acolyte's first question would not land\n");
+                    boot::halt();
+                }
+            }
+            return;
+        }
+    };
+    board.take(&board.rsp);
+    let reply = match decode_reply_tagged(&bytes) {
+        Some((_, reply)) => reply,
+        None => {
+            console::serial(b"procession: the acolyte spoke nonsense\n");
+            boot::halt();
+        }
+    };
+    let step = ACOLYTE_STEP.load(Ordering::Relaxed);
+    match (step, reply) {
+        (
+            1,
+            Message::Version {
+                msize: _,
+                version,
+            },
+        ) => {
+            console::write(b"procession: the acolyte answers ");
+            console::write(version.as_bytes());
+            console::write(b"\n");
+            ask(
+                &board,
+                2,
+                &Message::Attach {
+                    fid: 1,
+                    afid: 0,
+                    uname: String::from("acolyte"),
+                    aname: String::from("graveyard"),
+                },
+            );
+            ACOLYTE_STEP.store(2, Ordering::Relaxed);
+        }
+        (2, Message::Attach { .. }) => {
+            console::write(b"procession: the acolyte is attached\n");
+            ask(
+                &board,
+                3,
+                &Message::Walk {
+                    fid: 1,
+                    newfid: 2,
+                    path: vec![String::from("epitaph")],
+                },
+            );
+            ACOLYTE_STEP.store(3, Ordering::Relaxed);
+        }
+        (3, Message::Walk { .. }) => {
+            console::write(b"procession: the acolyte finds the epitaph\n");
+            ask(
+                &board,
+                4,
+                &Message::Read {
+                    fid: 2,
+                    offset: 0,
+                    count: 200,
+                },
+            );
+            ACOLYTE_STEP.store(4, Ordering::Relaxed);
+        }
+        (4, Message::ReadReply { data: _ }) => {
+            console::write(b"procession: the acolyte reads the epitaph\n");
+            ask(&board, 5, &Message::Clunk { fid: 2 });
+            ACOLYTE_STEP.store(5, Ordering::Relaxed);
+        }
+        (5, Message::Clunk { .. }) => {
+            console::write(b"procession: the acolyte served its watch\n");
+            ACOLYTE_STEP.store(6, Ordering::Relaxed);
+        }
+        (_, Message::Error { text }) => {
+            console::write(b"procession: ");
+            console::write(text.as_bytes());
+            console::write(b"\n");
+            boot::halt();
+        }
+        (_, _) => {
+            console::serial(b"procession: the acolyte said something else\n");
+            boot::halt();
+        }
+    }
+}
+
 pub(crate) const OSSUARY_BLOCK_A: &[u8] = b"requiem: the corpse breathes on its own";
-const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 1.1";
+const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 1.2";
 
 fn write_score_hex(score: &[u8; 20]) {
     let hex = seance::venti::score_hex(score);
@@ -656,6 +952,8 @@ pub(crate) fn seal_statics(c: &mut phoenix::Crypt) {
     c.fb_rev = boot::framebuffer_revision();
     c.gate_top = GATE_TOP.load(Ordering::Acquire);
     c.ticks = sched::ticks();
+    c.board3 = BOARD3_FRAME.load(Ordering::Acquire);
+    c.acolyte_step = ACOLYTE_STEP.load(Ordering::Relaxed);
     unsafe {
         c.score_a = *core::ptr::addr_of!(OSSUARY_SCORE_A).as_ref().unwrap();
     }
@@ -669,7 +967,9 @@ pub(crate) fn wipe_statics() {
     LICH.store(0, Ordering::Relaxed);
     BOARD_FRAME.store(0, Ordering::Relaxed);
     BOARD2_FRAME.store(0, Ordering::Relaxed);
+    BOARD3_FRAME.store(0, Ordering::Relaxed);
     GATE_TOP.store(0, Ordering::Relaxed);
+    ACOLYTE_STEP.store(0, Ordering::Relaxed);
     sched::set_ticks(0);
     unsafe {
         core::ptr::write_bytes(
@@ -690,7 +990,9 @@ pub(crate) fn revive_statics(c: &phoenix::Crypt) {
     LICH.store(c.lich, Ordering::Relaxed);
     BOARD_FRAME.store(c.board1, Ordering::Relaxed);
     BOARD2_FRAME.store(c.board2, Ordering::Relaxed);
+    BOARD3_FRAME.store(c.board3, Ordering::Relaxed);
     GATE_TOP.store(c.gate_top, Ordering::Relaxed);
+    ACOLYTE_STEP.store(c.acolyte_step, Ordering::Relaxed);
     sched::set_ticks(c.ticks);
     unsafe {
         core::ptr::addr_of_mut!(OSSUARY_SCORE_A)
