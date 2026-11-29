@@ -1,11 +1,17 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::panic::PanicInfo;
 
 use seance::transport::Board;
+use seance::{decode_request_tagged, encode_tagged, Message, VERSION_9P};
 
 struct Heap;
 
@@ -32,6 +38,207 @@ unsafe impl GlobalAlloc for Heap {
 
 #[global_allocator]
 static HEAP: Heap = Heap;
+
+// The driver's ground, handed over by marrow before the summon: the
+// handover page, two queue pages, eight DMA slot pages — all under four
+// gigabytes, where the legacy virtio page frames can reach.
+const DRIVER_ADDR: usize = 0x3400_0000;
+const HANDOVER_MAGIC: u32 = 0x3150_4553; // "SEP1"
+const BOARD4_ADDR: usize = 0x3600_0000;
+const SECTOR: usize = 512;
+const SLOT_CAP: usize = 200;
+const VIRTIO_BLK_T_IN: u32 = 0;
+const VIRTIO_BLK_T_OUT: u32 = 1;
+
+#[repr(C)]
+struct Handover {
+    magic: u32,
+    queue_phys: u64,
+    buf_phys: u64,
+}
+
+fn outb(port: u16, v: u8) {
+    unsafe {
+        asm!("out dx, al", in("al") v, in("dx") port, options(nomem, nostack, preserves_flags));
+    }
+}
+
+fn outw(port: u16, v: u16) {
+    unsafe {
+        asm!("out dx, ax", in("ax") v, in("dx") port, options(nomem, nostack, preserves_flags));
+    }
+}
+
+fn inl(port: u16) -> u32 {
+    let v: u32;
+    unsafe {
+        asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack, preserves_flags));
+    }
+    v
+}
+
+fn outl(port: u16, v: u32) {
+    unsafe {
+        asm!("out dx, eax", in("eax") v, in("dx") port, options(nomem, nostack, preserves_flags));
+    }
+}
+
+fn pci_read(bus: u32, dev: u32, off: u32) -> u32 {
+    outl(
+        0xcf8,
+        0x8000_0000 | (bus << 16) | (dev << 11) | (off & 0xfc),
+    );
+    inl(0xcfc)
+}
+
+fn pci_write(bus: u32, dev: u32, off: u32, val: u32) {
+    outl(
+        0xcf8,
+        0x8000_0000 | (bus << 16) | (dev << 11) | (off & 0xfc),
+    );
+    outl(0xcfc, val)
+}
+
+// The Disk: one legacy virtio-blk device, found on the PCI bus, driven
+// through its BAR0 I/O ports. One request in flight, polled to completion
+// against the used ring — no interrupts anywhere.
+struct Disk {
+    bar: u16,
+    qnum: u32,
+    sectors: u32,
+    last_used: u16,
+}
+
+impl Disk {
+    fn probe() -> Option<Disk> {
+        let mut found = None;
+        for dev in 0..32u32 {
+            let id = pci_read(0, dev, 0x00);
+            if id & 0xffff == 0x1af4 && id >> 16 == 0x1001 {
+                found = Some(dev);
+                break;
+            }
+        }
+        let dev = found?;
+        // I/O space and bus mastering: the device must decode its BAR and
+        // DMA on its own.
+        let cmd = pci_read(0, dev, 0x04);
+        pci_write(0, dev, 0x04, cmd | 0x5);
+        let bar = (pci_read(0, dev, 0x10) & 0xffff_fffc) as u16;
+        let hand = unsafe { &*(DRIVER_ADDR as *const Handover) };
+        if hand.magic != HANDOVER_MAGIC {
+            return None;
+        }
+        let queue = unsafe { (DRIVER_ADDR + 0x1000) as *mut u8 };
+        unsafe {
+            // The queue pages come zeroed, but the morgue trusts nothing it
+            // did not watch being buried. The device sizes the queue at
+            // 1024 entries; eight pages hold desc, avail and used.
+            core::ptr::write_bytes(queue, 0, 0x8000);
+        }
+        outb(bar + 0x12, 0);
+        outb(bar + 0x12, 1 | 2);
+        outl(bar + 0x04, 0);
+        outw(bar + 0x0e, 0);
+        let qnum = inl(bar + 0x0c).min(1024);
+        outl(bar + 0x08, (hand.queue_phys >> 12) as u32);
+        outb(bar + 0x12, 1 | 2 | 4);
+        let sectors = inl(bar + 0x14);
+        Some(Disk {
+            bar,
+            qnum,
+            sectors,
+            last_used: 0,
+        })
+    }
+
+    fn queue_off(&self, off: usize) -> *mut u8 {
+        unsafe { ((DRIVER_ADDR + 0x1000) as *mut u8).add(off) }
+    }
+
+    fn slot_va(&self, slot: usize, off: usize) -> *mut u8 {
+        unsafe { ((DRIVER_ADDR + 0x9000 + slot * 0x1000) as *mut u8).add(off) }
+    }
+
+    fn slot_phys(&self, slot: usize, off: usize) -> u64 {
+        let hand = unsafe { &*(DRIVER_ADDR as *const Handover) };
+        hand.buf_phys + (slot * 0x1000 + off) as u64
+    }
+
+    // request(): push the three-descriptor chain for one whole sector,
+    // ring the doorbell, poll the used ring until the chain lands.
+    fn request(&mut self, kind: u32, sector: u64) -> u8 {
+        unsafe {
+            let slot = self.slot_va(0, 0);
+            core::ptr::write_volatile(slot as *mut u32, kind);
+            core::ptr::write_volatile(slot.add(4) as *mut u32, 0);
+            core::ptr::write_volatile(slot.add(8) as *mut u64, sector);
+
+            let desc = |i: usize| self.queue_off(i * 16) as *mut u64;
+            let write_desc = |i: usize, addr: u64, len: u32, flags: u16, next: u16| {
+                core::ptr::write_volatile(desc(i), addr);
+                core::ptr::write_volatile(desc(i).add(8) as *mut u32, len);
+                let word = (next as u32) << 16 | flags as u32;
+                core::ptr::write_volatile(desc(i).add(16) as *mut u32, word);
+            };
+            let data_flags = match kind {
+                VIRTIO_BLK_T_OUT => 1u16, // the device reads the body, then chains
+                _ => 3u16,                // the device writes the body, then chains to the status
+            };
+            write_desc(0, self.slot_phys(0, 0), 16, 1, 1);
+            write_desc(1, self.slot_phys(0, 16), SECTOR as u32, data_flags, 2);
+            write_desc(2, self.slot_phys(0, 16 + SECTOR), 1, 2, 0);
+
+            let avail_base = 16 * self.qnum as usize;
+            let avail_idx = self.queue_off(avail_base + 2) as *mut u16;
+            let idx = core::ptr::read_volatile(avail_idx);
+            let ring_entry = self.queue_off(avail_base + 4 + 2 * (idx as usize % self.qnum as usize)) as *mut u16;
+            core::ptr::write_volatile(ring_entry, 0);
+            core::ptr::write_volatile(avail_idx, idx.wrapping_add(1));
+            outw(self.bar + 0x10, 0);
+
+            let used_base = ((avail_base + 6 + 2 * self.qnum as usize) + 0xfff) & !0xfff;
+            let used_idx = self.queue_off(used_base + 2) as *const u16;
+    // A polled driver waits, but not forever: a device that never
+    // completes is an error, and the answer must say no.
+    let mut spins = 0u32;
+    while core::ptr::read_volatile(used_idx) == self.last_used {
+        spins += 1;
+        if spins > 200_000_000 {
+            return 3u8; // a device timeout, not a real block status
+        }
+        asm!("pause", options(nomem, nostack, preserves_flags));
+    }
+            self.last_used = self.last_used.wrapping_add(1);
+            core::ptr::read_volatile(self.slot_va(0, 16 + SECTOR))
+        }
+    }
+
+    fn read_sector(&mut self, sector: u64) -> Option<&'static [u8; SECTOR]> {
+        if sector >= self.sectors as u64 {
+            return None;
+        }
+        let status = self.request(VIRTIO_BLK_T_IN, sector);
+        if status != 0 {
+            return None;
+        }
+        Some(unsafe { &*(self.slot_va(0, 16) as *const [u8; SECTOR]) })
+    }
+
+    fn write_sector(&mut self, sector: u64, body: &[u8; SECTOR]) -> bool {
+        if sector >= self.sectors as u64 {
+            return false;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                body.as_ptr(),
+                self.slot_va(0, 16),
+                SECTOR,
+            );
+        }
+        self.request(VIRTIO_BLK_T_OUT, sector) == 0
+    }
+}
 
 fn key_ascii(make: u8) -> Option<u8> {
     let ascii = match make {
@@ -81,9 +288,177 @@ fn key_ascii(make: u8) -> Option<u8> {
     Some(ascii)
 }
 
+// Every echo carries the phantom's own count. The count lives in the
+// phantom's pages, not the kernel's: when marrow dies and rises, this
+// number keeps going — the witness that the corpse never woke. Writes the
+// frame at the tail of buf and returns the index it starts at.
+static mut BELLS: u32 = 0;
+
+fn ring(ascii: u8, buf: &mut [u8; 12]) -> usize {
+    let bells = unsafe { core::ptr::addr_of_mut!(BELLS).as_mut().unwrap() };
+    *bells += 1;
+    let mut i = buf.len();
+    let mut v = *bells;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    i -= 1;
+    buf[i] = b':';
+    i -= 1;
+    buf[i] = ascii;
+    i
+}
+
+const FILE_NONE: u8 = 0;
+const FILE_SEPULCHER: u8 = 1;
+static mut FIDS: [u8; 16] = [FILE_NONE; 16];
+
+fn remember(fid: u32, file: u8) {
+    unsafe {
+        let fids = core::ptr::addr_of_mut!(FIDS).as_mut().unwrap();
+        fids[(fid % 16) as usize] = file;
+    }
+}
+
+fn recall(fid: u32) -> u8 {
+    unsafe {
+        let fids = core::ptr::addr_of_mut!(FIDS).as_mut().unwrap();
+        fids[(fid % 16) as usize]
+    }
+}
+
+fn forget(fid: u32) {
+    remember(fid, FILE_NONE);
+}
+
+// serve(): the sepulcher file. The whole disk is one file: an offset in
+// bytes is an offset on the platter, read and write go through the
+// virtqueue. A write that touches a sector mid-way patches it in place —
+// the tomb header and the bodies share sectors with nothing.
+fn serve(disk: &mut Disk, msg: &Message) -> Message {
+    match msg {
+        Message::Version { .. } => Message::Version {
+            msize: seance::transport::MAX_MSG as u32,
+            version: String::from(VERSION_9P),
+        },
+        Message::Attach { fid, .. } => {
+            remember(*fid, FILE_SEPULCHER);
+            Message::Attach {
+                fid: *fid,
+                afid: 0,
+                uname: String::from("phantom"),
+                aname: String::from("sepulcher"),
+            }
+        }
+        Message::Walk { fid, newfid, path } => match path.first().map(|s| s.as_str()) {
+            Some("sepulcher") if path.len() == 1 => {
+                remember(*newfid, FILE_SEPULCHER);
+                Message::Walk {
+                    fid: *fid,
+                    newfid: *newfid,
+                    path: vec![],
+                }
+            }
+            _ => Message::Error {
+                text: String::from("no such grave"),
+            },
+        },
+        Message::Read {
+            fid,
+            offset,
+            count,
+        } => {
+            if recall(*fid) != FILE_SEPULCHER {
+                return Message::Error {
+                    text: String::from("open the sepulcher before reading it"),
+                };
+            }
+            let count = (*count as usize).min(SLOT_CAP);
+            let mut body = Vec::with_capacity(count);
+            let mut at = *offset as usize;
+            while body.len() < count {
+                let sector = (at / SECTOR) as u64;
+                let from = at % SECTOR;
+                let take = (count - body.len()).min(SECTOR - from);
+                match disk.read_sector(sector) {
+                    Some(sect) => body.extend_from_slice(&sect[from..from + take]),
+                    None => {
+                        return Message::Error {
+                            text: String::from("the disk refused the read"),
+                        }
+                    }
+                }
+                at += take;
+            }
+            Message::ReadReply { data: body }
+        }
+        Message::Write { fid, offset, data } => {
+            if recall(*fid) != FILE_SEPULCHER {
+                return Message::Error {
+                    text: String::from("open the sepulcher before writing it"),
+                };
+            }
+            let mut at = *offset as usize;
+            let mut done = 0usize;
+            while done < data.len() {
+                let sector = (at / SECTOR) as u64;
+                let from = at % SECTOR;
+                let take = (data.len() - done).min(SECTOR - from);
+                let mut sect = [0u8; SECTOR];
+                match disk.read_sector(sector) {
+                    Some(old) => sect.copy_from_slice(old),
+                    None => {
+                        return Message::Error {
+                            text: String::from("the disk refused the write"),
+                        }
+                    }
+                }
+                sect[from..from + take].copy_from_slice(&data[done..done + take]);
+                if !disk.write_sector(sector, &sect) {
+                    return Message::Error {
+                        text: String::from("the disk refused the write"),
+                    };
+                }
+                at += take;
+                done += take;
+            }
+            Message::WriteReply {
+                count: data.len() as u32,
+            }
+        }
+        Message::Clunk { fid } => {
+            forget(*fid);
+            Message::Clunk { fid: *fid }
+        }
+        _ => Message::Error {
+            text: String::from("the sepulcher does not speak that"),
+        },
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn _phantom_entry(board_addr: usize) -> ! {
     let board = unsafe { &*(board_addr as *const Board) };
+    let file_board = unsafe { &*(BOARD4_ADDR as *const Board) };
+    // The driver wakes once, at entry: probe the bus, raise the queue,
+    // report what the platter holds. The report goes out before anything
+    // else, so the kernel prints it at the first dispatch, before the nap
+    // even starts.
+    let mut disk = Disk::probe();
+    let report = match &disk {
+        Some(disk) => format_report(disk.sectors),
+        None => Vec::from(&b"D:0"[..]),
+    };
+    while !board.post(&board.rsp, &report) {
+        unsafe {
+            asm!("int 0x80");
+        }
+    }
     let mut extended = false;
     loop {
         let code = board
@@ -111,36 +486,47 @@ pub extern "C" fn _phantom_entry(board_addr: usize) -> ! {
                 }
             }
         }
+        if let Some(frame) = file_board.peek(&file_board.req) {
+            let frame = frame.to_vec();
+            file_board.take(&file_board.req);
+            if let Some((tag, msg)) = decode_request_tagged(&frame) {
+                let reply = match disk.as_mut() {
+                    Some(disk) => serve(disk, &msg),
+                    None => Message::Error {
+                        text: String::from("no disk on the bus"),
+                    },
+                };
+                let bytes = encode_tagged(tag, &reply);
+                while !file_board.post(&file_board.rsp, &bytes) {
+                    unsafe {
+                        asm!("int 0x80");
+                    }
+                }
+            }
+        }
         unsafe {
             asm!("int 0x80");
         }
     }
 }
 
-// Every echo carries the phantom's own count. The count lives in the
-// phantom's pages, not the kernel's: when marrow dies and rises, this
-// number keeps going — the witness that the corpse never woke. Writes the
-// frame at the tail of buf and returns the index it starts at.
-static mut BELLS: u32 = 0;
-
-fn ring(ascii: u8, buf: &mut [u8; 12]) -> usize {
-    let bells = unsafe { core::ptr::addr_of_mut!(BELLS).as_mut().unwrap() };
-    *bells += 1;
-    let mut i = buf.len();
-    let mut v = *bells;
+fn format_report(sectors: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12);
+    out.push(b'D');
+    out.push(b':');
+    let mut digits = [0u8; 10];
+    let mut i = digits.len();
+    let mut v = sectors;
     loop {
         i -= 1;
-        buf[i] = b'0' + (v % 10) as u8;
+        digits[i] = b'0' + (v % 10) as u8;
         v /= 10;
         if v == 0 {
             break;
         }
     }
-    i -= 1;
-    buf[i] = b':';
-    i -= 1;
-    buf[i] = ascii;
-    i
+    out.extend_from_slice(&digits[i..]);
+    out
 }
 
 #[panic_handler]

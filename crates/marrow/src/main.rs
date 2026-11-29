@@ -33,8 +33,26 @@ static OSSUARY_STEP: AtomicU64 = AtomicU64::new(1);
 static LICH: AtomicU64 = AtomicU64::new(0);
 static GATE_TOP: AtomicU64 = AtomicU64::new(0);
 static BOARD3_FRAME: AtomicU64 = AtomicU64::new(0);
+static BOARD4_FRAME: AtomicU64 = AtomicU64::new(0);
+static BOARD5_FRAME: AtomicU64 = AtomicU64::new(0);
+static BOARD6_FRAME: AtomicU64 = AtomicU64::new(0);
 static ACOLYTE_STEP: AtomicU64 = AtomicU64::new(1);
 static REAPED: AtomicBool = AtomicBool::new(false);
+// The sepulcher round: zero when idle, 1.. a burial in flight, 101.. an
+// exhumation in flight. The phantom drives it, one VRPC at a time.
+static SEP: AtomicU64 = AtomicU64::new(0);
+static mut SEP_SCORE_A: [u8; 20] = [0; 20];
+static mut SEP_SCORE_B: [u8; 20] = [0; 20];
+
+fn ring_state(board: &Board) {
+    write_num(board.req.head.load(Ordering::Acquire));
+    console::write(b"/");
+    write_num(board.req.tail.load(Ordering::Acquire));
+    console::write(b"/");
+    write_num(board.rsp.head.load(Ordering::Acquire));
+    console::write(b"/");
+    write_num(board.rsp.tail.load(Ordering::Acquire));
+}
 static mut OSSUARY_SCORE_A: [u8; 20] = [0; 20];
 
 #[no_mangle]
@@ -45,7 +63,7 @@ pub extern "C" fn _start() -> ! {
         console::attach(framebuffer, boot::framebuffer_revision());
         attached = true;
     }
-    console::write(b"necrosis 1.2.0 x86_64\n");
+    console::write(b"necrosis 1.3.0 x86_64\n");
     console::write(b"requiem: the corpse breathes on its own\n");
     if !attached {
         console::write(b"no screen, the seance goes on voices only\n");
@@ -70,6 +88,27 @@ pub extern "C" fn _start() -> ! {
     }
     let board = unsafe { &*((frame + vm::hhdm()) as *const Board) };
     console::serial(b"ouija: board on a page in ring 3\n");
+    // The sepulcher wires go up with the first one: the file board the
+    // phantom serves, the VRPC board the kernel drives its rounds on, and
+    // the vault board the keeper serves its cache round on. The key wire
+    // stays the phantom's alone — a board is one conversation.
+    for (addr, slot) in [
+        (vm::BOARD4_ADDR, &BOARD4_FRAME),
+        (vm::BOARD5_ADDR, &BOARD5_FRAME),
+        (vm::BOARD6_ADDR, &BOARD6_FRAME),
+    ] {
+        let wire = match vm::alloc_board(addr) {
+            Some(wire) => wire,
+            None => {
+                console::serial(b"ouija: no page for the sepulcher wire\n");
+                boot::halt();
+            }
+        };
+        slot.store(wire, Ordering::Release);
+        unsafe {
+            (*((wire + vm::hhdm()) as *mut Board)).init();
+        }
+    }
     let entry = match vm::load_elf(SEXTON) {
         Some(entry) => entry,
         None => {
@@ -135,18 +174,77 @@ pub(crate) fn board3_ref() -> Option<&'static Board> {
     Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
 }
 
+pub(crate) fn board4_ref() -> Option<&'static Board> {
+    let frame_phys = BOARD4_FRAME.load(Ordering::Acquire);
+    if frame_phys == 0 {
+        return None;
+    }
+    Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
+}
+
+pub(crate) fn board5_ref() -> Option<&'static Board> {
+    let frame_phys = BOARD5_FRAME.load(Ordering::Acquire);
+    if frame_phys == 0 {
+        return None;
+    }
+    Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
+}
+
+pub(crate) fn board6_ref() -> Option<&'static Board> {
+    let frame_phys = BOARD6_FRAME.load(Ordering::Acquire);
+    if frame_phys == 0 {
+        return None;
+    }
+    Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
+}
+
+// summon_driver_ground(): twelve low pages under the phantom's future
+// feet — handover, virtqueue, DMA slots — and the handover itself, so the
+// driver knows where its ground lies in physical memory.
+fn summon_driver_ground() {
+    let base = match vm::alloc_region_low(vm::DRIVER_ADDR, vm::DRIVER_PAGES) {
+        Some(base) => base,
+        None => {
+            console::serial(b"sepulcher: no ground for the driver\n");
+            boot::halt();
+        }
+    };
+    #[repr(C)]
+    struct DriverHandover {
+        magic: u32,
+        queue_phys: u64,
+        buf_phys: u64,
+    }
+    unsafe {
+        let hand = (base + vm::hhdm()) as *mut DriverHandover;
+        (*hand).magic = 0x3150_4553; // "SEP1"
+        (*hand).queue_phys = base + 0x1000;
+        (*hand).buf_phys = base + 0x9000;
+    }
+}
+
 // dispatch(): the Lich gate. The corpse's frame lands in its slot, its role
 // decides who speaks, and the scheduler picks whoever walks next. The gate
-// calls it at every yield, the clock calls it from the air at every tick.
+// calls it at every yield, the clock calls it from the air at every tick —
+// the flag says which, because some steps (the phantom's first nap) belong
+// to a yield and not to an interruption.
 #[unsafe(no_mangle)]
 pub extern "C" fn dispatch(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchFrame {
+    dispatch_inner(frame, true)
+}
+
+pub extern "C" fn dispatch_at_tick(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchFrame {
+    dispatch_inner(frame, false)
+}
+
+fn dispatch_inner(frame: *mut cpu::SwitchFrame, gated: bool) -> *const cpu::SwitchFrame {
     let slot = sched::current();
     sched::save(slot, unsafe { &*frame });
     match sched::role_of(slot) {
         sched::ROLE_SEXTON => session_step(),
         sched::ROLE_OSSUARY => ossuary_step(),
         sched::ROLE_ACOLYTE => helper_step(),
-        _ => phantom_step(),
+        _ => phantom_step(gated),
     }
     schedule(slot)
 }
@@ -344,7 +442,7 @@ pub extern "C" fn clock_tick(frame: *mut cpu::SwitchFrame) -> *const cpu::Switch
         }
     }
     if unsafe { (*frame).cs } == cpu::USER_CODE as u64 {
-        dispatch(frame)
+        dispatch_at_tick(frame)
     } else {
         core::ptr::null()
     }
@@ -632,7 +730,7 @@ fn helper_step() {
 }
 
 pub(crate) const OSSUARY_BLOCK_A: &[u8] = b"requiem: the corpse breathes on its own";
-const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 1.2";
+const OSSUARY_BLOCK_B: &[u8] = b"necrosis: requiem 1.3";
 
 fn write_score_hex(score: &[u8; 20]) {
     let hex = seance::venti::score_hex(score);
@@ -646,10 +744,18 @@ fn ossuary_score_of(frame: &seance::venti::VentiFrame) -> [u8; 20] {
 }
 
 fn ossuary_step() {
-    let board = match board2_ref() {
+    let board = match board6_ref() {
         Some(board) => board,
         None => return,
     };
+    // The dance put a question on the file wire: the driver must wake and
+    // serve it, or the keeper waits on a sleeping phantom.
+    if board4_ref()
+        .map(|b| b.req.head.load(Ordering::Acquire) != b.req.tail.load(Ordering::Acquire))
+        .unwrap_or(false)
+    {
+        sched::wakeup(1);
+    }
     let bytes = match board.peek(&board.rsp) {
         Some(bytes) => bytes.to_vec(),
         None => return,
@@ -782,8 +888,11 @@ fn summon_ossuary() {
         console::serial(b"ossuary: no stack to rise on\n");
         boot::halt();
     }
-    sched::set_role(1, sched::ROLE_OSSUARY);
-    sched::summon(1, entry, vm::STACK2_TOP, 0x202, vm::OSSUARY_ADDR);
+    // The keeper keeps its own slot now — the procession gave the table
+    // eight of them, and a keeper that dies with its slot cannot watch a
+    // disk.
+    sched::set_role(2, sched::ROLE_OSSUARY);
+    sched::summon(2, entry, vm::STACK2_TOP, 0x202, vm::OSSUARY_ADDR);
     console::write(b"seance: calling the ossuary keeper\n");
     let ask = seance::venti::encode_venti(
         seance::venti::VR_WRITE,
@@ -792,7 +901,7 @@ fn summon_ossuary() {
         OSSUARY_BLOCK_A,
     );
     {
-        let board = board2_ref().unwrap();
+        let board = board6_ref().unwrap();
         if !board.post(&board.req, &ask) {
             console::serial(b"ouija: the first body would not land\n");
             boot::halt();
@@ -800,9 +909,9 @@ fn summon_ossuary() {
     }
 }
 
-// The Lich itself: the ossuary gives its slot to the phantom, the sexton
-// wakes for a second seance, and from here on two corpses share the CPU
-// through the gate. Both ouija boards are live at once.
+// The Lich itself: the keeper stays in its own slot, the phantom rises in
+// a free one, the sexton wakes for a second seance — three corpses and
+// the acolyte after it, all walking at once. Every board is live.
 fn summon_phantom_and_lich() {
     let frame_phys = BOARD2_FRAME.load(Ordering::Acquire);
     unsafe {
@@ -815,6 +924,7 @@ fn summon_phantom_and_lich() {
             boot::halt();
         }
     };
+    summon_driver_ground();
     // A fresh gravekeeper rises for the second seance: new frame, new
     // registers — the old one's watch is over.
     let sentry = match vm::load_elf(SEXTON) {
@@ -824,12 +934,12 @@ fn summon_phantom_and_lich() {
             boot::halt();
         }
     };
-    if !vm::alloc_stack_at(vm::STACK2_TOP) {
+    if !vm::alloc_stack_at(vm::STACK4_TOP) {
         console::serial(b"phantom: no stack to rise on\n");
         boot::halt();
     }
     sched::set_role(1, sched::ROLE_PHANTOM);
-    sched::summon(1, pentry, vm::STACK2_TOP, 0x3202, vm::BOARD2_ADDR);
+    sched::summon(1, pentry, vm::STACK4_TOP, 0x3202, vm::BOARD2_ADDR);
     console::write(b"phantom: listening to the keys\n");
     sched::set_role(0, sched::ROLE_SEXTON);
     sched::summon(0, sentry, vm::STACK_TOP, 0x202, vm::BOARD_ADDR);
@@ -862,49 +972,237 @@ fn summon_phantom_and_lich() {
     console::write(b"seance: calling the gravekeeper again\n");
 }
 
-fn phantom_step() {
+fn phantom_step(gated: bool) {
     let slot = sched::current();
-    if NAP.swap(false, Ordering::Relaxed) {
-        console::write(b"clock: the phantom naps 300 ticks\n");
-        sched::sleep_ticks(slot, 5 * sched::TICK_HZ);
-        return;
-    }
     let board = match board2_ref() {
         Some(board) => board,
         None => return,
     };
+    // The disk report comes out before the nap: the driver spoke at its
+    // entry, and the first dispatch prints what it said.
     let frame = match board.peek(&board.rsp) {
         Some(frame) => frame.to_vec(),
         None => vec![],
     };
     if !frame.is_empty() {
         board.take(&board.rsp);
-        console::write(b"phantom hears: ");
-        console::write(&frame);
-        console::write(b"\n");
-        // The bell is 'p': the phoenix rings, marrow dies in mid-dispatch and
-        // finishes the very same dispatch risen. The incision is 'a': the
-        // autopsy opens the living corpse on the spot. The count after the
-        // colon is the phantom's own — the kernel reads it, never keeps it.
-        if frame[0] == b'p' {
-            phoenix::toll(frame[0], bell_of(&frame));
-        }
-        if frame[0] == b'a' {
-            autopsy::open(frame[0], bell_of(&frame));
+        if frame[0] == b'D' {
+            let sectors = bell_of(&frame);
+            console::write(b"sepulcher: ");
+            if sectors == 0 {
+                console::write(b"no disk on the bus\n");
+            } else {
+                console::write(b"the disk answers, ");
+                write_num(sectors);
+                console::write(b" sectors\n");
+            }
+        } else {
+            console::write(b"phantom hears: ");
+            console::write(&frame);
+            console::write(b"\n");
+            // The bell is 'p': the phoenix rings, marrow dies in mid-dispatch and
+            // finishes the very same dispatch risen. The incision is 'a': the
+            // autopsy opens the living corpse on the spot. The count after the
+            // colon is the phantom's own — the kernel reads it, never keeps it.
+            if frame[0] == b'p' {
+                phoenix::toll(frame[0], bell_of(&frame));
+            }
+            if frame[0] == b'a' {
+                autopsy::open(frame[0], bell_of(&frame));
+            }
+            if frame[0] == b'b' && SEP.load(Ordering::Acquire) == 0 {
+                sep_ask(
+                    seance::venti::VR_BURY_DISK,
+                    &[0; 20],
+                    OSSUARY_BLOCK_A,
+                );
+                SEP.store(1, Ordering::Relaxed);
+                sched::wakeup(2);
+            }
+            if frame[0] == b'x' && SEP.load(Ordering::Acquire) == 0 {
+                let score = seance::venti::sha1(OSSUARY_BLOCK_A);
+                sep_ask(seance::venti::VR_READ_DISK, &score, &[]);
+                SEP.store(101, Ordering::Relaxed);
+                sched::wakeup(2);
+            }
         }
     }
+    // The first shift is a nap: the CI counts five ticks of pulse across
+    // it, and the sepulcher rounds start only after the wake. A yield owns
+    // the nap, a tick does not — a tick once caught the corpse in the
+    // middle of its driver's probe and put it to sleep halfway through.
+    if gated && NAP.swap(false, Ordering::Relaxed) {
+        console::write(b"clock: the phantom naps 300 ticks\n");
+        sched::sleep_ticks(slot, 5 * sched::TICK_HZ);
+        return;
+    }
+    sep_step();
     while let Some(code) = keyq_peek() {
         if !board.post(&board.req, &[code]) {
             break;
         }
         keyq_pop();
     }
+    // The keeper answered the disk wire: the ossuary may sleep no longer.
+    if board4_ref()
+        .map(|b| b.rsp.head.load(Ordering::Acquire) != b.rsp.tail.load(Ordering::Acquire))
+        .unwrap_or(false)
+    {
+        sched::wakeup(2);
+    }
     if board.req.head.load(Ordering::Acquire) == board.req.tail.load(Ordering::Acquire)
         && board.rsp.head.load(Ordering::Acquire) == board.rsp.tail.load(Ordering::Acquire)
         && keyq_peek().is_none()
+        && SEP.load(Ordering::Acquire) == 0
     {
         sched::sleep(slot);
     }
+}
+
+fn sep_ask(op: u8, score: &[u8; 20], body: &[u8]) {
+    let board = match board5_ref() {
+        Some(board) => board,
+        None => {
+            console::serial(b"sepulcher: the wire is gone\n");
+            boot::halt();
+        }
+    };
+    let ask = seance::venti::encode_venti(op, seance::venti::VT_DATA, score, body);
+    if !board.post(&board.req, &ask) {
+        console::serial(b"sepulcher: the question would not land\n");
+        boot::halt();
+    }
+}
+
+// sep_step(): the kernel's side of the sepulcher round. One VRPC at a time
+// over the fifth board; the phantom keeps yielding while a round is in
+// flight, so the ossuary's dance and the driver's queue both move.
+fn sep_step() {
+    let step = SEP.load(Ordering::Acquire);
+    if step == 0 {
+        return;
+    }
+    let board = match board5_ref() {
+        Some(board) => board,
+        None => return,
+    };
+    let bytes = match board.peek(&board.rsp) {
+        Some(bytes) => bytes.to_vec(),
+        None => {
+            return;
+        }
+    };
+    board.take(&board.rsp);
+    let reply = match seance::venti::decode_venti(&bytes) {
+        Some(reply) => reply,
+        None => {
+            console::serial(b"sepulcher: the keeper spoke nonsense\n");
+            boot::halt();
+        }
+    };
+    let refused =
+        reply.op == seance::venti::VR_FAIL | seance::venti::REPLY_FLAG;
+    match step {
+        1 => {
+            if refused {
+                sep_refused(&reply);
+            }
+            let score = reply.score;
+            console::write(b"sepulcher: buried ");
+            write_score_hex(&score);
+            console::write(b"\n");
+            unsafe {
+                core::ptr::addr_of_mut!(SEP_SCORE_A)
+                    .as_mut()
+                    .unwrap()
+                    .copy_from_slice(&score);
+            }
+            sep_ask(
+                seance::venti::VR_BURY_DISK,
+                &[0; 20],
+                OSSUARY_BLOCK_A,
+            );
+            SEP.store(2, Ordering::Relaxed);
+        }
+        2 => {
+            if refused {
+                sep_refused(&reply);
+            }
+            let score = reply.score;
+            let buried = unsafe { core::ptr::addr_of!(SEP_SCORE_A).as_ref().unwrap() };
+            if score != *buried {
+                console::write(b"sepulcher: two graves for one body, the disk lies\n");
+                boot::halt();
+            }
+            console::write(b"sepulcher: the same grave, ");
+            write_score_hex(&score);
+            console::write(b"\n");
+            sep_ask(
+                seance::venti::VR_BURY_DISK,
+                &[0; 20],
+                OSSUARY_BLOCK_B,
+            );
+            SEP.store(3, Ordering::Relaxed);
+        }
+        3 => {
+            if refused {
+                sep_refused(&reply);
+            }
+            let score = reply.score;
+            console::write(b"sepulcher: buried ");
+            write_score_hex(&score);
+            console::write(b"\n");
+            unsafe {
+                core::ptr::addr_of_mut!(SEP_SCORE_B)
+                    .as_mut()
+                    .unwrap()
+                    .copy_from_slice(&score);
+            }
+            console::write(b"sepulcher: the crypt is on the disk, 2 bodies\n");
+            SEP.store(0, Ordering::Relaxed);
+        }
+        101 | 102 => {
+            if refused {
+                sep_refused(&reply);
+            }
+            let body: &[u8] = match step {
+                101 => OSSUARY_BLOCK_A,
+                _ => OSSUARY_BLOCK_B,
+            };
+            let hash = seance::venti::sha1(body);
+            if reply.data != body || hash != reply.score {
+                console::write(b"sepulcher: the dead came back wrong\n");
+                boot::halt();
+            }
+            console::write(b"sepulcher: ");
+            write_score_hex(&hash);
+            console::write(b" rose byte-equal\n");
+            let next_score = match step {
+                101 => seance::venti::sha1(OSSUARY_BLOCK_B),
+                _ => seance::venti::sha1(b"nobody"),
+            };
+            sep_ask(seance::venti::VR_READ_DISK, &next_score, &[]);
+            SEP.store(step + 1, Ordering::Relaxed);
+        }
+        103 => {
+            if !refused {
+                console::write(b"sepulcher: a stranger rose from an empty grave\n");
+                boot::halt();
+            }
+            console::write(b"sepulcher: the crypt refuses: ");
+            console::write(&reply.data);
+            console::write(b"\n");
+            console::write(b"sepulcher: the dead rose, 2 bodies byte-equal\n");
+            SEP.store(0, Ordering::Relaxed);
+        }
+        _ => {}
+    }
+}
+
+fn sep_refused(reply: &seance::venti::VentiFrame) {    console::write(b"sepulcher: the crypt refuses: ");
+    console::write(&reply.data);
+    console::write(b"\n");
+    boot::halt();
 }
 
 // bell_of(): the phantom signs every echo with its own count — p:7, a:8.
@@ -953,6 +1251,8 @@ pub(crate) fn seal_statics(c: &mut phoenix::Crypt) {
     c.gate_top = GATE_TOP.load(Ordering::Acquire);
     c.ticks = sched::ticks();
     c.board3 = BOARD3_FRAME.load(Ordering::Acquire);
+    c.board4 = BOARD4_FRAME.load(Ordering::Acquire);
+    c.board5 = BOARD5_FRAME.load(Ordering::Acquire);
     c.acolyte_step = ACOLYTE_STEP.load(Ordering::Relaxed);
     unsafe {
         c.score_a = *core::ptr::addr_of!(OSSUARY_SCORE_A).as_ref().unwrap();
@@ -968,8 +1268,13 @@ pub(crate) fn wipe_statics() {
     BOARD_FRAME.store(0, Ordering::Relaxed);
     BOARD2_FRAME.store(0, Ordering::Relaxed);
     BOARD3_FRAME.store(0, Ordering::Relaxed);
+    BOARD4_FRAME.store(0, Ordering::Relaxed);
+    BOARD5_FRAME.store(0, Ordering::Relaxed);
     GATE_TOP.store(0, Ordering::Relaxed);
     ACOLYTE_STEP.store(0, Ordering::Relaxed);
+    // A dead kernel's sepulcher round is dead: the disk keeps the bodies,
+    // a risen kernel starts the round over if the key comes again.
+    SEP.store(0, Ordering::Relaxed);
     sched::set_ticks(0);
     unsafe {
         core::ptr::write_bytes(
@@ -991,6 +1296,8 @@ pub(crate) fn revive_statics(c: &phoenix::Crypt) {
     BOARD_FRAME.store(c.board1, Ordering::Relaxed);
     BOARD2_FRAME.store(c.board2, Ordering::Relaxed);
     BOARD3_FRAME.store(c.board3, Ordering::Relaxed);
+    BOARD4_FRAME.store(c.board4, Ordering::Relaxed);
+    BOARD5_FRAME.store(c.board5, Ordering::Relaxed);
     GATE_TOP.store(c.gate_top, Ordering::Relaxed);
     ACOLYTE_STEP.store(c.acolyte_step, Ordering::Relaxed);
     sched::set_ticks(c.ticks);

@@ -15,6 +15,7 @@ const T_VERSION: u8 = 100;
 const T_ATTACH: u8 = 104;
 const T_WALK: u8 = 110;
 const T_READ: u8 = 116;
+const R_WRITE: u8 = 117;
 const T_WRITE: u8 = 118;
 const T_CLUNK: u8 = 120;
 
@@ -50,6 +51,9 @@ pub enum Message {
         fid: u32,
         offset: u64,
         data: Vec<u8>,
+    },
+    WriteReply {
+        count: u32,
     },
     Clunk {
         fid: u32,
@@ -106,6 +110,10 @@ pub fn encode(msg: &Message) -> Vec<u8> {
             put_u64(&mut out, *offset);
             put_u32(&mut out, data.len() as u32);
             out.extend_from_slice(data);
+        }
+        Message::WriteReply { count } => {
+            put_u8(&mut out, R_WRITE);
+            put_u32(&mut out, *count);
         }
         Message::Clunk { fid } => {
             put_u8(&mut out, T_CLUNK);
@@ -240,6 +248,12 @@ fn parse(kind: u8, r: &mut Reader, mode: Mode) -> Option<Message> {
                 data: payload,
             }
         }
+        R_WRITE => match mode {
+            Mode::Reply => Message::WriteReply {
+                count: r.u32()?,
+            },
+            Mode::Request => return None,
+        },
         T_CLUNK => Message::Clunk { fid: r.u32()? },
         _ => return None,
     };

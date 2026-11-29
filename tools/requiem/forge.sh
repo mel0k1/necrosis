@@ -8,6 +8,9 @@ BUILD=build
 ISO_ROOT=$BUILD/iso_root
 mkdir -p "$ISO_ROOT/boot/limine" "$ISO_ROOT/EFI/BOOT" "$BUILD/limine"
 
+# The sepulcher's ground: a fresh 16 MiB platter, 32768 sectors of quiet.
+dd if=/dev/zero of="$BUILD/disk.img" bs=1M count=16 status=none
+
 cargo build -p sexton --release --target x86_64-unknown-none
 cp target/x86_64-unknown-none/release/sexton "$BUILD/sexton.elf"
 cargo build -p phantom --release --target x86_64-unknown-none

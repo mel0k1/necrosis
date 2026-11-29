@@ -18,14 +18,21 @@ use crate::vm;
 
 // The organs that live at known addresses. stack1/stack2 are the topmost
 // allocated pages — the stacks grow downward from STACK_TOP/STACK2_TOP.
-const ORGAN_VAS: [(u64, &[u8]); 7] = [
+// sepulcher is the driver's ground: the handover page the phantom reads
+// at birth, with the virtqueue and its DMA slots behind it.
+const ORGAN_VAS: [(u64, &[u8]); 12] = [
     (0x40_0000, b"sexton"),
     (0x80_0000, b"phantom"),
+    (0xC0_0000, b"ossuary"),
     (0x5fff_f000, b"stack2"),
     (0x6fff_f000, b"stack1"),
     (0x3000_0000, b"board1"),
     (0x3100_0000, b"board2"),
     (0x3200_0000, b"vault"),
+    (0x3400_0000, b"sepulcher"),
+    (0x3600_0000, b"board4"),
+    (0x3700_0000, b"board5"),
+    (0x3800_0000, b"board6"),
 ];
 
 // open(): the incision. The kernel walks its own organs in place and
@@ -147,6 +154,9 @@ fn organ_boards() {
     board_line(1, crate::board_ref());
     board_line(2, crate::board2_ref());
     board_line(3, crate::board3_ref());
+    board_line(4, crate::board4_ref());
+    board_line(5, crate::board5_ref());
+    board_line(6, crate::board6_ref());
 }
 
 fn board_line(n: u64, board: Option<&Board>) {

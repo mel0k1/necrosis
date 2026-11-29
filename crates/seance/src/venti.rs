@@ -4,6 +4,12 @@ use core::fmt::Write as _;
 pub const VR_READ: u8 = 0x11;
 pub const VR_WRITE: u8 = 0x21;
 pub const VR_SYNC: u8 = 0x41;
+// The sepulcher ops: the crypt behind the cache. A disk answer always
+// comes from the disk itself, never from the arena, or the reset proof
+// would prove nothing.
+pub const VR_READ_DISK: u8 = 0x12;
+pub const VR_BURY_DISK: u8 = 0x22;
+pub const VR_FAIL: u8 = 0x51;
 pub const REPLY_FLAG: u8 = 0x80;
 pub const VT_DATA: u8 = 0x08;
 

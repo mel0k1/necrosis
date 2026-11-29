@@ -10,11 +10,20 @@ pub const PT_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 pub const BOARD_ADDR: u64 = 0x3000_0000;
 pub const BOARD2_ADDR: u64 = 0x3100_0000;
 pub const BOARD3_ADDR: u64 = 0x3300_0000;
+pub const BOARD4_ADDR: u64 = 0x3600_0000;
+pub const BOARD5_ADDR: u64 = 0x3700_0000;
+pub const BOARD6_ADDR: u64 = 0x3800_0000;
+// The driver's ground: handover page, then the virtqueue — 1024 entries,
+// as the device sizes it — then the DMA slots. Every page sits under four
+// gigabytes, where legacy virtio's 32-bit page frames can reach.
+pub const DRIVER_ADDR: u64 = 0x3400_0000;
+pub const DRIVER_PAGES: u64 = 20;
 pub const OSSUARY_ADDR: u64 = 0x3200_0000;
 pub const OSSUARY_PAGES: u64 = 16;
 pub const STACK_TOP: u64 = 0x7000_0000;
 pub const STACK2_TOP: u64 = 0x6000_0000;
 pub const STACK3_TOP: u64 = 0x5000_0000;
+pub const STACK4_TOP: u64 = 0x4800_0000;
 pub const STACK_PAGES: u64 = 8;
 
 static mut BUMP_TOP: u64 = 0;
@@ -376,6 +385,24 @@ pub fn alloc_region(addr: u64, pages: u64) -> bool {
         page += 0x1000;
     }
     true
+}
+
+// alloc_region_low(): the same, on low ground — the pages the DMA of
+// legacy virtio can address. Returns the first physical frame.
+pub fn alloc_region_low(addr: u64, pages: u64) -> Option<u64> {
+    let mut page = addr;
+    let mut first = None;
+    for _ in 0..pages {
+        let frame = alloc_frame_low()?;
+        if first.is_none() {
+            first = Some(frame);
+        }
+        if !map_shared(page, frame, true) {
+            return None;
+        }
+        page += 0x1000;
+    }
+    first
 }
 
 pub fn alloc_stack_at(top: u64) -> bool {

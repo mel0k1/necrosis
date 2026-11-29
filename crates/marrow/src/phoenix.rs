@@ -52,6 +52,8 @@ pub struct Crypt {
     pub board1: u64,
     pub board2: u64,
     pub board3: u64,
+    pub board4: u64,
+    pub board5: u64,
     pub step: u64,
     pub ossuary_step: u64,
     pub acolyte_step: u64,

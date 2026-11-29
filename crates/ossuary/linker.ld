@@ -3,7 +3,7 @@ ENTRY(_ossuary_entry)
 
 SECTIONS
 {
-    . = 0x800000;
+    . = 0xC00000;
 
     .text : {
         *(.text .text.*)
