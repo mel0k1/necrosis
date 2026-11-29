@@ -26,6 +26,7 @@ ORGANS = {
     "sexton",
     "phantom",
     "ossuary",
+    "sepulcher",
     "requiem",
     "lich",
     "clock",

@@ -132,7 +132,7 @@ jobs:
           grep -c "procession: slot 3 is buried with status 5" serial.log | grep -qx 2
           grep -c "procession: slot 0 reaps slot 3, status 5" serial.log | grep -qx 2
           grep -c "procession: the helper is reaped, the grave is closed" serial.log | grep -qx 2
-          grep -c "necrosis requiem 1.3" serial.log | grep -qx 2
+          grep -c "necrosis requiem 1.3" serial.log | grep -qx 4
           grep -q "pedigree: marrow <- MINIX 1, Research Unix Sixth Edition, TempleOS" serial.log
           grep -q "pedigree: seance <- Plan 9 from Bell Labs, Mach, KeyKOS and EROS" serial.log
           grep -q "pedigree: sepulcher <- Plan 9 from Bell Labs" serial.log
