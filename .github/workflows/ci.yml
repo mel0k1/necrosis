@@ -262,7 +262,10 @@ jobs:
           echo "::error::disk-count: $(grep -c 'the disk answers' serial.log 2>/dev/null || echo no-log)"
           echo "::error::woke-count: $(grep -c 'sleeper woke' serial.log 2>/dev/null || echo no-log)"
           echo "::error::burial-count: $(grep -c 'the crypt is on the disk' serial.log 2>/dev/null || echo no-log)"
-          echo "::error::serial-tail: $(tail -3 serial.log 2>/dev/null | tr '\n' '|' || echo no-log)"
+          echo "::error::nap-count: $(grep -c 'the phantom naps' serial.log 2>/dev/null || echo no-log)"
+          echo "::error::serial-lines: $(wc -l < serial.log 2>/dev/null || echo no-log)"
+          echo "::error::serial-tail20:"
+          tail -20 serial.log 2>/dev/null | while IFS= read -r line; do echo "::error::| $line"; done
 
   requiem-release:
     if: startsWith(github.ref, 'refs/tags/requiem-')
