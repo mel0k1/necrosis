@@ -30,8 +30,8 @@ born = 1975
 died = 1979
 license = "BSD-3-Clause"
 url = "https://tuhs.org"
-organ = "boot sequence, process table (rund/swtch/sleep/wakeup)"
-recipient = "requiem, marrow, lich"
+organ = "boot sequence, process table (rund/swtch/sleep/wakeup), clock tick and alarms"
+recipient = "requiem, marrow, lich, clock"
 
 [inferno]
 name = "Inferno"
@@ -91,6 +91,7 @@ phantom = "atheos, syllable, vsta"
 ossuary = "plan9"
 requiem = "unix-v6"
 lich = "unix-v6, inferno"
+clock = "unix-v6"
 autopsy = "mach"
 phoenix = "keykos-eros"
 vulture = ""
