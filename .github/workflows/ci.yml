@@ -79,9 +79,19 @@ jobs:
             -d int -D int.log \
             -qmp unix:qmp.sock,server,nowait &
           QPID=$!
-          python3 -c 'import json, socket, time
-          s = socket.socket(socket.AF_UNIX)
-          s.connect("qmp.sock")
+          python3 -c 'import json, os, socket, time
+          s = None
+          for _ in range(200):
+              if os.path.exists("qmp.sock"):
+                  try:
+                      s = socket.socket(socket.AF_UNIX)
+                      s.connect("qmp.sock")
+                      break
+                  except OSError:
+                      s = None
+              time.sleep(0.05)
+          if s is None:
+              raise SystemExit("the qmp socket never appeared")
           f = s.makefile("rw")
           f.readline()
           f.write(json.dumps({"execute": "qmp_capabilities"}) + "\n")
