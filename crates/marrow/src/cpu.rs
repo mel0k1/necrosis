@@ -71,11 +71,13 @@ pub fn init() {
     let tss_addr = core::ptr::from_ref(&tables.tss) as u64;
     tables.gdt[5] = tss_descriptor_low(tss_addr);
     tables.gdt[6] = tss_addr >> 32;
-    let fault = (fault_bare as *const () as usize) as u64;
     let seance = (seance_gate as *const () as usize) as u64;
-    for vector in 0..=31usize {
-        tables.idt[vector] = gate(fault, KERNEL_CODE, 0x8e);
+    for (vector, fault) in FAULT_FN.iter().enumerate() {
+        tables.idt[vector] = gate(*fault as *const () as usize as u64, KERNEL_CODE, 0x8e);
     }
+    tables.idt[0x20] = gate(clock_bare as *const () as usize as u64, KERNEL_CODE, 0x8e);
+    tables.idt[0x21] = gate(kbd_bare as *const () as usize as u64, KERNEL_CODE, 0x8e);
+    tables.idt[0xff] = gate(quiet_bare as *const () as usize as u64, KERNEL_CODE, 0x8e);
     tables.idt[0x80] = gate(seance, KERNEL_CODE, 0xee);
     unsafe {
         load_gdt_idt(tables);
@@ -198,18 +200,268 @@ pub fn enter_user(entry: u64, stack_top: u64, arg: u64) -> ! {
     }
 }
 
+macro_rules! fault_gate {
+    ($name:ident, $vec:literal, has_err) => {
+        #[unsafe(naked)]
+        extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                concat!("mov edi, ", stringify!($vec)),
+                "mov esi, [rsp]",
+                "mov rdx, [rsp + 8]",
+                "call fault_report",
+                "ud2"
+            );
+        }
+    };
+    ($name:ident, $vec:literal, no_err) => {
+        #[unsafe(naked)]
+        extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                concat!("mov edi, ", stringify!($vec)),
+                "xor esi, esi",
+                "mov rdx, [rsp]",
+                "call fault_report",
+                "ud2"
+            );
+        }
+    };
+}
+
+fault_gate!(f0, 0, no_err);
+fault_gate!(f1, 1, no_err);
+fault_gate!(f2, 2, no_err);
+fault_gate!(f3, 3, no_err);
+fault_gate!(f4, 4, no_err);
+fault_gate!(f5, 5, no_err);
+fault_gate!(f6, 6, no_err);
+fault_gate!(f7, 7, no_err);
+fault_gate!(f8, 8, has_err);
+fault_gate!(f9, 9, no_err);
+fault_gate!(f10, 10, has_err);
+fault_gate!(f11, 11, has_err);
+fault_gate!(f12, 12, has_err);
+fault_gate!(f13, 13, has_err);
+fault_gate!(f14, 14, has_err);
+fault_gate!(f15, 15, no_err);
+fault_gate!(f16, 16, no_err);
+fault_gate!(f17, 17, has_err);
+fault_gate!(f18, 18, no_err);
+fault_gate!(f19, 19, no_err);
+fault_gate!(f20, 20, no_err);
+fault_gate!(f21, 21, has_err);
+fault_gate!(f22, 22, no_err);
+fault_gate!(f23, 23, no_err);
+fault_gate!(f24, 24, no_err);
+fault_gate!(f25, 25, no_err);
+fault_gate!(f26, 26, no_err);
+fault_gate!(f27, 27, no_err);
+fault_gate!(f28, 28, no_err);
+fault_gate!(f29, 29, no_err);
+fault_gate!(f30, 30, no_err);
+fault_gate!(f31, 31, no_err);
+
+type FaultFn = extern "C" fn() -> !;
+static FAULT_FN: [FaultFn; 32] = [
+    f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19,
+    f20, f21, f22, f23, f24, f25, f26, f27, f28, f29, f30, f31,
+];
+
+#[unsafe(no_mangle)]
+extern "C" fn fault_report(vector: u64, code: u64, rip: u64) -> ! {
+    crate::console::serial(b"cpu: fault ");
+    crate::console::serial_num(vector);
+    crate::console::serial(b" code ");
+    crate::console::serial_num(code);
+    console_hex(rip);
+    crate::console::serial(b", the seance stops\n");
+    crate::boot::halt();
+}
+
+fn console_hex(v: u64) {
+    crate::console::serial(b" rip 0x");
+    let mut buf = [0u8; 16];
+    let mut i = buf.len();
+    let mut v = v;
+    while v != 0 {
+        i -= 1;
+        let digit = (v & 15) as usize;
+        buf[i] = if digit < 10 {
+            b'0' + digit as u8
+        } else {
+            b'a' + (digit - 10) as u8
+        };
+        v >>= 4;
+    }
+    if i == buf.len() {
+        i -= 1;
+        buf[i] = b'0';
+    }
+    crate::console::serial(&buf[i..]);
+}
+
 #[unsafe(naked)]
-extern "C" fn fault_bare() -> ! {
+extern "C" fn quiet_bare() {
     core::arch::naked_asm!(
-        "call fault_halt",
-        "ud2"
+        "push r15",
+        "push r14",
+        "push r13",
+        "push r12",
+        "push rbp",
+        "push rbx",
+        "push r11",
+        "push r10",
+        "push r9",
+        "push r8",
+        "push rdi",
+        "push rsi",
+        "push rdx",
+        "push rcx",
+        "push rax",
+        "lea rdi, [rsp]",
+        "call quiet_line",
+        "pop rax",
+        "pop rcx",
+        "pop rdx",
+        "pop rsi",
+        "pop rdi",
+        "pop r8",
+        "pop r9",
+        "pop r10",
+        "pop r11",
+        "pop rbx",
+        "pop rbp",
+        "pop r12",
+        "pop r13",
+        "pop r14",
+        "pop r15",
+        "iretq"
     )
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn fault_halt() -> ! {
-    crate::console::serial(b"cpu: a fault stops the seance\n");
-    crate::boot::halt();
+extern "C" fn quiet_line(_frame: *mut SwitchFrame) {}
+
+#[unsafe(naked)]
+extern "C" fn clock_bare() {
+    core::arch::naked_asm!(
+            "push r15",
+            "push r14",
+            "push r13",
+            "push r12",
+            "push rbp",
+            "push rbx",
+            "push r11",
+            "push r10",
+            "push r9",
+            "push r8",
+            "push rdi",
+            "push rsi",
+            "push rdx",
+            "push rcx",
+            "push rax",
+            "lea rdi, [rsp]",
+            "call clock_tick",
+            "test rax, rax",
+            "je 5f",
+            "mov rdx, [rax]",
+            "mov [rsp], rdx",
+            "mov rdx, [rax + 8]",
+            "mov [rsp + 8], rdx",
+            "mov rdx, [rax + 16]",
+            "mov [rsp + 16], rdx",
+            "mov rdx, [rax + 24]",
+            "mov [rsp + 24], rdx",
+            "mov rdx, [rax + 32]",
+            "mov [rsp + 32], rdx",
+            "mov rdx, [rax + 40]",
+            "mov [rsp + 40], rdx",
+            "mov rdx, [rax + 48]",
+            "mov [rsp + 48], rdx",
+            "mov rdx, [rax + 56]",
+            "mov [rsp + 56], rdx",
+            "mov rdx, [rax + 64]",
+            "mov [rsp + 64], rdx",
+            "mov rdx, [rax + 72]",
+            "mov [rsp + 72], rdx",
+            "mov rdx, [rax + 80]",
+            "mov [rsp + 80], rdx",
+            "mov rdx, [rax + 88]",
+            "mov [rsp + 88], rdx",
+            "mov rdx, [rax + 96]",
+            "mov [rsp + 96], rdx",
+            "mov rdx, [rax + 104]",
+            "mov [rsp + 104], rdx",
+            "mov rdx, [rax + 112]",
+            "mov [rsp + 112], rdx",
+            "mov rdx, [rax + 120]",
+            "mov [rsp + 120], rdx",
+            "mov rdx, [rax + 128]",
+            "mov [rsp + 128], rdx",
+            "mov rdx, [rax + 136]",
+            "mov [rsp + 136], rdx",
+            "mov rdx, [rax + 144]",
+            "mov [rsp + 144], rdx",
+            "mov rdx, [rax + 152]",
+            "mov [rsp + 152], rdx",
+            "mov rdx, [rax + 160]",
+            "mov [rsp + 160], rdx",
+            "5:",
+            "pop rax",
+            "pop rcx",
+            "pop rdx",
+            "pop rsi",
+            "pop rdi",
+            "pop r8",
+            "pop r9",
+            "pop r10",
+            "pop r11",
+            "pop rbx",
+            "pop rbp",
+            "pop r12",
+            "pop r13",
+            "pop r14",
+            "pop r15",
+            "iretq"
+    )
+}
+
+#[unsafe(naked)]
+extern "C" fn kbd_bare() {
+    core::arch::naked_asm!(
+        "push r15",
+        "push r14",
+        "push r13",
+        "push r12",
+        "push rbp",
+        "push rbx",
+        "push r11",
+        "push r10",
+        "push r9",
+        "push r8",
+        "push rdi",
+        "push rsi",
+        "push rdx",
+        "push rcx",
+        "push rax",
+        "lea rdi, [rsp]",
+        "call kbd_line",
+        "pop rax",
+        "pop rcx",
+        "pop rdx",
+        "pop rsi",
+        "pop rdi",
+        "pop r8",
+        "pop r9",
+        "pop r10",
+        "pop r11",
+        "pop rbx",
+        "pop rbp",
+        "pop r12",
+        "pop r13",
+        "pop r14",
+        "pop r15",
+        "iretq"
+    )
 }
 
 // The whole corpse on ice: fifteen GPRs plus the interrupt frame, in the
@@ -234,8 +486,15 @@ pub fn outb(port: u16, value: u8) {
     }
 }
 
-// Silence the corpses' edge: the PIC moves off its BIOS vectors and every
-// line is masked. The Lich walks by the gate — no timer fires here.
+pub fn inb(port: u16) -> u8 {
+    let value: u8;
+    unsafe {
+        asm!("in al, dx", out("al") value, in("dx") port, options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
+// The PIC moves off its BIOS vectors; init_pit unmasks IRQ0 and IRQ1.
 pub fn init_pic() {
     outb(0x20, 0x11);
     outb(0xA0, 0x11);
@@ -247,6 +506,46 @@ pub fn init_pic() {
     outb(0xA1, 0x01);
     outb(0x21, 0xFF);
     outb(0xA1, 0xFF);
+}
+
+pub fn init_pit() {
+    outb(0x43, 0x36);
+    outb(0x40, (PIT_DIV & 0xFF) as u8);
+    outb(0x40, (PIT_DIV >> 8) as u8);
+    outb(0x21, 0xFC);
+}
+
+const PIT_DIV: u16 = (1193182 / 60) as u16;
+
+// init_apic(): the local gate between the 8259 and the core. The LAPIC
+// ships enabled with LINT0 masked, so the legacy line never reaches the
+// CPU until something opens it. Mapping the LAPIC's MMIO page is a job
+// this kernel's map was never asked to do, so the local gate is switched
+// off outright and the 8259 line lands on the core the old way.
+pub fn init_apic() {
+    let base = msr_read(0x1b);
+    if base & (1 << 11) != 0 {
+        msr_write(0x1b, base & !(1 << 11));
+    }
+}
+
+pub fn eoi_master() {
+    outb(0x20, 0x20);
+}
+
+fn msr_read(msr: u32) -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        asm!("rdmsr", out("eax") low, out("edx") high, in("ecx") msr, options(nomem, nostack, preserves_flags));
+    }
+    (high as u64) << 32 | low as u64
+}
+
+fn msr_write(msr: u32, value: u64) {
+    unsafe {
+        asm!("wrmsr", in("eax") value as u32, in("edx") (value >> 32) as u32, in("ecx") msr, options(nostack, preserves_flags));
+    }
 }
 
 #[unsafe(naked)]
