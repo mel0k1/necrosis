@@ -29,6 +29,7 @@ ORGANS = {
     "requiem",
     "lich",
     "clock",
+    "procession",
     "autopsy",
     "phoenix",
     "vulture",
