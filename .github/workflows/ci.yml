@@ -255,6 +255,15 @@ jobs:
           assert len(pulses) >= 4, "the nap was not five seconds: " + str(len(pulses))
           print("requiem 1.3: the crypt was buried on the disk, the machine died, the dead rose byte-equal")'
 
+      - name: the wire's verdict, told in annotations
+        if: always()
+        run: |
+          echo "::error::banner-count: $(grep -c 'necrosis 1.3.0 x86_64' serial.log 2>/dev/null || echo no-log)"
+          echo "::error::disk-count: $(grep -c 'the disk answers' serial.log 2>/dev/null || echo no-log)"
+          echo "::error::woke-count: $(grep -c 'sleeper woke' serial.log 2>/dev/null || echo no-log)"
+          echo "::error::burial-count: $(grep -c 'the crypt is on the disk' serial.log 2>/dev/null || echo no-log)"
+          echo "::error::serial-tail: $(tail -3 serial.log 2>/dev/null | tr '\n' '|' || echo no-log)"
+
   requiem-release:
     if: startsWith(github.ref, 'refs/tags/requiem-')
     runs-on: ubuntu-latest
