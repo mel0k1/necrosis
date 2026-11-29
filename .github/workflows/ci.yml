@@ -70,7 +70,7 @@ jobs:
           targets: x86_64-unknown-none
       - run: sudo apt-get update && sudo apt-get install -y xorriso qemu-system-x86
       - run: tools/requiem/forge.sh
-      - name: boot twice: bury the crypt on the disk, reset the machine, exhume and compare
+      - name: boot twice, bury the crypt on the disk, reset the machine, exhume and compare
         run: |
           qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
             -drive file=build/disk.img,format=raw,if=none,id=d0 \
