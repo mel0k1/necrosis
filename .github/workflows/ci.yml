@@ -79,7 +79,6 @@ jobs:
             -d int -D int.log \
             -qmp unix:qmp.sock,server,nowait &
           QPID=$!
-          sleep 8
           python3 -c 'import json, socket, time
           s = socket.socket(socket.AF_UNIX)
           s.connect("qmp.sock")
@@ -97,13 +96,21 @@ jobs:
                   f.flush()
                   f.readline()
                   time.sleep(1.5)
+          def wait_wake(count, timeout):
+              t0 = time.time()
+              while time.time() - t0 < timeout:
+                  if open("serial.log", errors="replace").read().count("clock: the sleeper woke after 300 ticks") >= count:
+                      return
+                  time.sleep(0.5)
+              raise SystemExit("the phantom never woke its " + str(count) + "th sleep")
+          wait_wake(1, 90)
           keys("morgue" + "b")
           f.write(json.dumps({"execute": "system_reset"}) + "\n")
           f.flush()
           f.readline()
-          time.sleep(12)
+          wait_wake(2, 180)
           keys("x" + "apqapqa")'
-          sleep 2
+          sleep 3
           kill $QPID || true
           cat serial.log
           if grep -q "cpu: fault " serial.log; then
