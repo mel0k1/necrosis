@@ -239,6 +239,7 @@ pub extern "C" fn dispatch_at_tick(frame: *mut cpu::SwitchFrame) -> *const cpu::
 
 fn dispatch_inner(frame: *mut cpu::SwitchFrame, gated: bool) -> *const cpu::SwitchFrame {
     let slot = sched::current();
+
     sched::save(slot, unsafe { &*frame });
     match sched::role_of(slot) {
         sched::ROLE_SEXTON => session_step(),
@@ -393,6 +394,7 @@ pub extern "C" fn wait_gate(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchF
 }
 
 static NAP: AtomicBool = AtomicBool::new(true);
+static DISK_SAID: AtomicBool = AtomicBool::new(false);
 const KEYQ_LEN: usize = 32;
 static mut KEYQ: [u8; KEYQ_LEN] = [0; KEYQ_LEN];
 static mut KEYQ_HEAD: usize = 0;
@@ -974,6 +976,7 @@ fn summon_phantom_and_lich() {
 
 fn phantom_step(gated: bool) {
     let slot = sched::current();
+
     let board = match board2_ref() {
         Some(board) => board,
         None => return,
@@ -987,6 +990,7 @@ fn phantom_step(gated: bool) {
     if !frame.is_empty() {
         board.take(&board.rsp);
         if frame[0] == b'D' {
+            DISK_SAID.store(true, Ordering::Release);
             let sectors = bell_of(&frame);
             console::write(b"sepulcher: ");
             if sectors == 0 {
@@ -1050,7 +1054,12 @@ fn phantom_step(gated: bool) {
     {
         sched::wakeup(2);
     }
-    if board.req.head.load(Ordering::Acquire) == board.req.tail.load(Ordering::Acquire)
+    // Sleep only after the disk has spoken. A tick can catch the probe
+    // halfway through, and the voice that would wake the sleeper is the
+    // probe's own report — sleeping before it lands buries the driver
+    // alive, with no key ever coming to dig it out.
+    if DISK_SAID.load(Ordering::Acquire)
+        && board.req.head.load(Ordering::Acquire) == board.req.tail.load(Ordering::Acquire)
         && board.rsp.head.load(Ordering::Acquire) == board.rsp.tail.load(Ordering::Acquire)
         && keyq_peek().is_none()
         && SEP.load(Ordering::Acquire) == 0
@@ -1275,6 +1284,7 @@ pub(crate) fn wipe_statics() {
     // A dead kernel's sepulcher round is dead: the disk keeps the bodies,
     // a risen kernel starts the round over if the key comes again.
     SEP.store(0, Ordering::Relaxed);
+    DISK_SAID.store(false, Ordering::Relaxed);
     sched::set_ticks(0);
     unsafe {
         core::ptr::write_bytes(
