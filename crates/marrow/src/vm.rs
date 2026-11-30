@@ -18,6 +18,11 @@ pub const BOARD6_ADDR: u64 = 0x3800_0000;
 // gigabytes, where legacy virtio's 32-bit page frames can reach.
 pub const DRIVER_ADDR: u64 = 0x3400_0000;
 pub const DRIVER_PAGES: u64 = 20;
+// The wire's ground, one clean megabyte above the driver's: handover page,
+// two queue regions — receive and transmit — and the packet slots, every
+// page still under four gigabytes for the legacy 32-bit frame numbers.
+pub const NET_ADDR: u64 = 0x3420_0000;
+pub const NET_PAGES: u64 = 24;
 pub const OSSUARY_ADDR: u64 = 0x3200_0000;
 pub const OSSUARY_PAGES: u64 = 16;
 pub const STACK_TOP: u64 = 0x7000_0000;

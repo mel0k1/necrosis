@@ -3,6 +3,8 @@
 
 extern crate alloc;
 
+mod net;
+
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -473,6 +475,10 @@ pub extern "C" fn _phantom_entry(board_addr: usize) -> ! {
             asm!("int 0x80");
         }
     }
+    // The wire speaks its whole piece before the nap gets a word in: the
+    // probe, the gateway, the echoes — every line a frame, printed by the
+    // gate one dispatch at a time.
+    net::wire_up(&board);
     let mut extended = false;
     loop {
         let code = board

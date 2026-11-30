@@ -75,7 +75,9 @@ jobs:
           qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
             -drive file=build/disk.img,format=raw,if=none,id=d0 \
             -device virtio-blk-pci,drive=d0,disable-legacy=off \
-            -display none -serial file:serial.log -net none \
+            -netdev user,id=n0 \
+            -device virtio-net-pci,netdev=n0,disable-legacy=off \
+            -display none -serial file:serial.log \
             -d int -D int.log \
             -qmp unix:qmp.sock,server,nowait &
           QPID=$!
@@ -150,6 +152,9 @@ jobs:
           grep -c "procession: slot 0 reaps slot 3, status 5" serial.log | grep -qx 2
           grep -c "procession: the helper is reaped, the grave is closed" serial.log | grep -qx 2
           grep -c "necrosis requiem 1.3" serial.log | grep -qx 4
+          grep -c "cobweb: the wire answers" serial.log | grep -qx 2
+          grep -c "cobweb: the gateway answers" serial.log | grep -qx 2
+          grep -c "cobweb: 3 echoes came home" serial.log | grep -qx 2
           grep -q "pedigree: marrow <- MINIX 1, Research Unix Sixth Edition, TempleOS" serial.log
           grep -q "pedigree: seance <- Plan 9 from Bell Labs, Mach, KeyKOS and EROS" serial.log
           grep -q "pedigree: sepulcher <- Plan 9 from Bell Labs" serial.log
@@ -223,6 +228,9 @@ jobs:
               "procession: slot 0 reaps slot 3, status 5",
               "procession: the helper is reaped, the grave is closed",
               "clock: the sleeper woke after 300 ticks",
+              "cobweb: the wire answers",
+              "cobweb: the gateway answers",
+              "cobweb: 3 echoes came home",
               "phantom hears: e:6",
               "phantom hears: b:7",
               "sepulcher: buried cc0e863a99ed4b023fe6df15fb2020a9179b7dd2",

@@ -200,7 +200,9 @@ pub(crate) fn board6_ref() -> Option<&'static Board> {
 
 // summon_driver_ground(): twelve low pages under the phantom's future
 // feet — handover, virtqueue, DMA slots — and the handover itself, so the
-// driver knows where its ground lies in physical memory.
+// driver knows where its ground lies in physical memory. The wire gets
+// its own ground a megabyte above: handover page, two queue regions and
+// the packet slots, laid out the same way for the same reason.
 fn summon_driver_ground() {
     let base = match vm::alloc_region_low(vm::DRIVER_ADDR, vm::DRIVER_PAGES) {
         Some(base) => base,
@@ -220,6 +222,40 @@ fn summon_driver_ground() {
         (*hand).magic = 0x3150_4553; // "SEP1"
         (*hand).queue_phys = base + 0x1000;
         (*hand).buf_phys = base + 0x9000;
+    }
+    let net = match vm::alloc_region_low(vm::NET_ADDR, vm::NET_PAGES) {
+        Some(base) => base,
+        None => {
+            console::serial(b"cobweb: no ground for the wire\n");
+            boot::halt();
+        }
+    };
+    #[repr(C)]
+    struct WireHandover {
+        magic: u32,
+        rx_queue_phys: u64,
+        tx_queue_phys: u64,
+        buf_phys: u64,
+        done: u32,
+    }
+    unsafe {
+        let hand = (net + vm::hhdm()) as *mut WireHandover;
+        (*hand).magic = 0x3142_4557; // "WEB1"
+        (*hand).rx_queue_phys = net + 0x1000;
+        (*hand).tx_queue_phys = net + 0x9000;
+        (*hand).buf_phys = net + 0x11000;
+        (*hand).done = 0;
+    }
+}
+
+// wire_done(): the driver raises this byte when its entry conversation is
+// over — probe, gateway, echoes, all spoken or refused. While the byte is
+// down, the wire demo owns the entry, and the sleep-guard must not bury
+// the driver alive in the middle of its own wait.
+fn wire_done() -> bool {
+    unsafe {
+        let hand = (vm::NET_ADDR + vm::hhdm()) as *const u32;
+        hand.add(7).read_volatile() == 1
     }
 }
 
@@ -1000,6 +1036,13 @@ fn phantom_step(gated: bool) {
                 write_num(sectors);
                 console::write(b" sectors\n");
             }
+        } else if frame[0] == b'W' {
+            // The wire speaks at the driver's entry, before the nap: probe,
+            // gateway, echoes — each line a frame the driver posted and the
+            // gate prints. Keys never ring a capital W.
+            console::write(b"cobweb: ");
+            console::write(&frame[1..]);
+            console::write(b"\n");
         } else {
             console::write(b"phantom hears: ");
             console::write(&frame);
@@ -1059,6 +1102,7 @@ fn phantom_step(gated: bool) {
     // probe's own report — sleeping before it lands buries the driver
     // alive, with no key ever coming to dig it out.
     if DISK_SAID.load(Ordering::Acquire)
+        && wire_done()
         && board.req.head.load(Ordering::Acquire) == board.req.tail.load(Ordering::Acquire)
         && board.rsp.head.load(Ordering::Acquire) == board.rsp.tail.load(Ordering::Acquire)
         && keyq_peek().is_none()
