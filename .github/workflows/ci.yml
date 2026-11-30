@@ -283,8 +283,8 @@ jobs:
               "death 3: bell=p:6 step=8 ossuary=5 lich=1 rises=1",
           ]
           # the procession walks on its own clock: its lines stay ordered
-          # among themselves, but where they land against the phantom's
-          # nap is the scheduler's business, not the seance's
+          # among themselves, and where they land against the nap is the
+          # scheduler business, not the seance
           procession = [
               "seance: the procession is called",
               "procession: the sexton walks to the procession",
