@@ -231,14 +231,6 @@ jobs:
               "graft: listening on the tree",
               "sepulcher: the disk answers, 32768 sectors",
               "clock: the phantom naps 300 ticks",
-              "seance: the procession is called",
-              "procession: the sexton walks to the procession",
-              "procession: the acolyte rises in slot 3",
-              "procession: the procession is formed",
-              "procession: the acolyte served its watch",
-              "procession: slot 3 is buried with status 5",
-              "procession: slot 0 reaps slot 3, status 5",
-              "procession: the helper is reaped, the grave is closed",
               "clock: the sleeper woke after 300 ticks",
               "cobweb: the wire answers",
               "cobweb: the gateway answers",
@@ -283,11 +275,26 @@ jobs:
               "autopsy: deaths: 3 on record",
               "death 3: bell=p:6 step=8 ossuary=5 lich=1 rises=1",
           ]
-          marks = [at(s) for s in order]
-          g1 = at_after("autopsy: the graves", marks[-1])
+          # the procession walks on its own clock: its lines stay ordered
+          # among themselves, but where they land against the phantom's
+          # nap is the scheduler's business, not the seance's
+          procession = [
+              "seance: the procession is called",
+              "procession: the sexton walks to the procession",
+              "procession: the acolyte rises in slot 3",
+              "procession: the procession is formed",
+              "procession: the acolyte served its watch",
+              "procession: slot 3 is buried with status 5",
+              "procession: slot 0 reaps slot 3, status 5",
+              "procession: the helper is reaped, the grave is closed",
+          ]
+          for chain in (order, procession):
+              marks = [at(s) for s in chain]
+              assert all(m is not None for m in marks), "a seance line went missing: " + str([(s, m) for s, m in zip(chain, marks) if m is None])
+              assert marks == sorted(marks), "the seance is out of order: " + str(marks)
+          g1 = at_after("autopsy: the graves", at("death 3: bell=p:6 step=8 ossuary=5 lich=1 rises=1"))
           g2 = at_after("grave: Plan 9 from Bell Labs", g1)
-          marks += [g1, g2]
-          assert marks == sorted(marks), "the seance is out of order: " + str(marks)
+          assert g2 > g1
           nap = next(i for i, l in enumerate(lines) if "lich: two corpses walk at once" in l)
           wake = next(i for i, l in enumerate(lines) if "the sleeper woke after 300 ticks" in l)
           pulses = [l for l in lines[nap:wake] if re.match(r"clock: [0-9]+ ticks$", l)]
