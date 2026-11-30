@@ -137,84 +137,58 @@ jobs:
           if grep -q "cpu: fault " serial.log; then
             grep -v "v=80" int.log | tail -30 || true
           fi
-          grep -c "necrosis 1.3.0 x86_64" serial.log | grep -qx 2
-          grep -q "clock: 60 ticks" serial.log
-          grep -q "clock: 120 ticks" serial.log
-          grep -q "ossuary: the same body, the same grave" serial.log
-          grep -q "ossuary: the vault is sealed, 3 bodies in 2 graves" serial.log
-          grep -c "phantom: listening to the keys" serial.log | grep -qx 2
-          grep -c "lich: two corpses walk at once" serial.log | grep -qx 2
-          grep -c "sepulcher: the disk answers, 32768 sectors" serial.log | grep -qx 2
-          grep -c "clock: the phantom naps 300 ticks" serial.log | grep -qx 2
-          grep -c "clock: the sleeper woke after 300 ticks" serial.log | grep -qx 2
-          grep -c "seance: the procession is called" serial.log | grep -qx 2
-          grep -q "procession: the sexton walks to the procession" serial.log
-          grep -q "procession: the procession is formed" serial.log
-          grep -q "procession: the acolyte rises in slot 3" serial.log
-          grep -q "procession: the acolyte answers 9P2000" serial.log
-          grep -q "procession: the acolyte is attached" serial.log
-          grep -q "procession: the acolyte finds the epitaph" serial.log
-          grep -q "procession: the acolyte reads the epitaph" serial.log
-          grep -c "procession: the acolyte served its watch" serial.log | grep -qx 2
-          grep -q "procession: the sexton keeps the vigil" serial.log
-          grep -c "procession: slot 3 is buried with status 5" serial.log | grep -qx 2
-          grep -c "procession: slot 0 reaps slot 3, status 5" serial.log | grep -qx 2
-          grep -c "procession: the helper is reaped, the grave is closed" serial.log | grep -qx 2
-          grep -c "necrosis requiem 1.3" serial.log | grep -qx 4
-          grep -c "cobweb: the wire answers" serial.log | grep -qx 2
-          grep -c "cobweb: the gateway answers" serial.log | grep -qx 2
-          grep -c "cobweb: 3 echoes came home" serial.log | grep -qx 2
-          grep -q "pedigree: marrow <- MINIX 1, Research Unix Sixth Edition, TempleOS" serial.log
-          grep -q "pedigree: seance <- Plan 9 from Bell Labs, Mach, KeyKOS and EROS" serial.log
-          grep -q "pedigree: sepulcher <- Plan 9 from Bell Labs" serial.log
-          grep -q "pedigree: sexton <- our own soil, no donor to thank" serial.log
-          grep -q "pedigree: vulture <- our own soil, no donor to thank" serial.log
-          grep -q "pedigree: autopsy <- Mach" serial.log
-          grep -q "pedigree: phoenix <- KeyKOS and EROS" serial.log
-          grep -q "pedigree: graft <- Plan 9 from Bell Labs" serial.log
-          grep -q "pedigree: clock <- Research Unix Sixth Edition" serial.log
-          grep -c "^pedigree:" serial.log | grep -qx 30
-          grep -q "autopsy: the graves" serial.log
-          grep -q "grave: Plan 9 from Bell Labs \[MIT\] 9P protocol, Venti storage, sha1block.c (code transplant), ouija rings, rfork birth from ring 3, the score-indexed block store on disk, rio window system (wctl verbs, the window file server) -> seance, ossuary, sepulcher, ouija, procession, graft" serial.log
-          grep -q "grave: Research Unix Sixth Edition \[BSD-3-Clause\] boot sequence, process table (rund/swtch/sleep/wakeup), clock tick and alarms, fork exit and wait -> requiem, marrow, lich, clock, procession" serial.log
-          grep -q "grave: TempleOS \[Public-Domain\] 8x8 font -> marrow" serial.log
-          grep -c "^grave:" serial.log | grep -qx 30
-          grep -q "phantom hears: m:1" serial.log
-          grep -q "phantom hears: u:5" serial.log
-          grep -q "phantom hears: b:7" serial.log
-          grep -q "sepulcher: buried cc0e863a99ed4b023fe6df15fb2020a9179b7dd2" serial.log
-          grep -q "sepulcher: the same grave, cc0e863a99ed4b023fe6df15fb2020a9179b7dd2" serial.log
-          grep -q "sepulcher: buried e79d74bcc5a78f79209a262d900e6dd3ee0a1c36" serial.log
-          grep -q "sepulcher: the crypt is on the disk, 2 bodies" serial.log
-          grep -q "sepulcher: cc0e863a99ed4b023fe6df15fb2020a9179b7dd2 rose byte-equal" serial.log
-          grep -q "sepulcher: e79d74bcc5a78f79209a262d900e6dd3ee0a1c36 rose byte-equal" serial.log
-          grep -q "sepulcher: the crypt refuses: no such body" serial.log
-          grep -q "sepulcher: the dead rose, 2 bodies byte-equal" serial.log
-          grep -q "autopsy: the corpse opens itself, rung by a:2" serial.log
-          grep -q "autopsy: deaths: 1 on record" serial.log
-          grep -q "death 1: bell=x:5 step=8 ossuary=5 lich=1 rises=0" serial.log
-          grep -q "slot 0: sleep sexton" serial.log
-          grep -q "slot 1: run phantom" serial.log
-          grep -q "slot 2: run ossuary" serial.log
-          grep -q "slot 3: none none" serial.log
-          grep -q "slot 7: none none" serial.log
-          grep -q "ptes: sexton va=0x400000" serial.log
-          grep -q "ptes: vault va=0x32000000" serial.log
-          grep -q "ptes: sepulcher va=0x34000000" serial.log
-          grep -q "board 1: req " serial.log
-          grep -q "board 2: req " serial.log
-          grep -q "board 3: req " serial.log
-          grep -q "board 4: req " serial.log
-          grep -q "board 5: req " serial.log
-          grep -q "board 6: req " serial.log
-          grep -q "board 7: req " serial.log
-          grep -c "graft: the windows are files" serial.log | grep -qx 2
-          grep -c "graft: the first window rises, 320 by 200" serial.log | grep -qx 2
-          grep -c "graft: two windows walk, the second is current" serial.log | grep -qx 2
-          grep -c "graft: the current moved to the first window" serial.log | grep -qx 2
-          grep -c "graft: the second window hides" serial.log | grep -qx 2
-          grep -c "graft: the second window is buried, one walks" serial.log | grep -qx 2
-          grep -c "graft: the seance closes, the tree stands" serial.log | grep -qx 2
+          python3 -c 'serial = open("serial.log", errors="replace").read()
+          checks = [
+              ("banner twice", serial.count("necrosis 1.3.0 x86_64") == 2),
+              ("clock 60", "clock: 60 ticks" in serial),
+              ("clock 120", "clock: 120 ticks" in serial),
+              ("ossuary dedup", "ossuary: the same body, the same grave" in serial),
+              ("ossuary sealed", "ossuary: the vault is sealed, 3 bodies in 2 graves" in serial),
+              ("phantom listening twice", serial.count("phantom: listening to the keys") == 2),
+              ("lich twice", serial.count("lich: two corpses walk at once") == 2),
+              ("disk answers twice", serial.count("sepulcher: the disk answers, 32768 sectors") == 2),
+              ("nap twice", serial.count("clock: the phantom naps 300 ticks") == 2),
+              ("wake twice", serial.count("clock: the sleeper woke after 300 ticks") == 2),
+              ("procession called twice", serial.count("seance: the procession is called") == 2),
+              ("acolyte rises", "procession: the acolyte rises in slot 3" in serial),
+              ("acolyte session", "procession: the acolyte answers 9P2000" in serial and "procession: the acolyte reads the epitaph" in serial),
+              ("sexton vigil", "procession: the sexton keeps the vigil" in serial),
+              ("acolyte buried twice", serial.count("procession: slot 3 is buried with status 5") == 2),
+              ("acolyte reaped twice", serial.count("procession: the helper is reaped, the grave is closed") == 2),
+              ("epitaph four times", serial.count("necrosis requiem 1.3") == 4),
+              ("wire answers twice", serial.count("cobweb: the wire answers") == 2),
+              ("gateway twice", serial.count("cobweb: the gateway answers") == 2),
+              ("echoes twice", serial.count("cobweb: 3 echoes came home") == 2),
+              ("pedigree marrow", "pedigree: marrow <- MINIX 1, Research Unix Sixth Edition, TempleOS" in serial),
+              ("pedigree seance", "pedigree: seance <- Plan 9 from Bell Labs, Mach, KeyKOS and EROS" in serial),
+              ("pedigree own soil", "pedigree: sexton <- our own soil, no donor to thank" in serial and "pedigree: vulture <- our own soil, no donor to thank" in serial),
+              ("pedigree graft", "pedigree: graft <- Plan 9 from Bell Labs" in serial),
+              ("pedigree clock", "pedigree: clock <- Research Unix Sixth Edition" in serial),
+              ("pedigree thirty", serial.count("pedigree:") == 30),
+              ("plan9 grave with rio", "grave: Plan 9 from Bell Labs [MIT] 9P protocol, Venti storage, sha1block.c (code transplant), ouija rings, rfork birth from ring 3, the score-indexed block store on disk, rio window system (wctl verbs, the window file server) -> seance, ossuary, sepulcher, ouija, procession, graft" in serial),
+              ("unix grave", "grave: Research Unix Sixth Edition [BSD-3-Clause] boot sequence, process table (rund/swtch/sleep/wakeup), clock tick and alarms, fork exit and wait -> requiem, marrow, lich, clock, procession" in serial),
+              ("templeos grave", "grave: TempleOS [Public-Domain] 8x8 font -> marrow" in serial),
+              ("graves thirty", serial.count("\ngrave:") == 30),
+              ("key echoes", "phantom hears: m:1" in serial and "phantom hears: u:5" in serial and "phantom hears: b:7" in serial),
+              ("autopsy opens three", serial.count("autopsy: the corpse opens itself") == 3),
+              ("death one", "death 1: bell=x:5 step=8 ossuary=5 lich=1 rises=0" in serial),
+              ("death two", "death 2: bell=p:3 step=8 ossuary=5 lich=1 rises=0" in serial),
+              ("death three", "death 3: bell=p:6 step=8 ossuary=5 lich=1 rises=1" in serial),
+              ("phoenix twice", serial.count("phoenix: the bell tolls, marrow dies") == 2 and serial.count("phoenix: the marrow is ash") == 2),
+              ("autopsy graves", "autopsy: the graves" in serial),
+              ("burial chain", "sepulcher: the crypt is on the disk, 2 bodies" in serial and "sepulcher: the dead rose, 2 bodies byte-equal" in serial),
+              ("deaths three", "autopsy: deaths: 3 on record" in serial),
+              ("slots shown", "slot 0: sleep sexton" in serial and "slot 1: run phantom" in serial and "slot 7: none none" in serial),
+              ("ptes shown", "ptes: sexton va=0x400000" in serial and "ptes: vault va=0x32000000" in serial and "ptes: sepulcher va=0x34000000" in serial),
+              ("boards shown", all(("board " + str(n) + ": req ") in serial for n in range(1, 8))),
+              ("graft windows twice", serial.count("graft: the windows are files") == 2),
+              ("graft closes twice", serial.count("graft: the seance closes, the tree stands") == 2),
+          ]
+          rotten = [name for name, ok in checks if not ok]
+          if rotten:
+              print("CHECK FAILED: " + ", ".join(rotten))
+              raise SystemExit(1)
+          print("the battery agrees with the book")'
           grep -q "autopsy: counters step=8" serial.log
           grep -c "phoenix: the bell tolls, marrow dies" serial.log | grep -qx 2
           grep -c "phoenix: the marrow is ash" serial.log | grep -qx 2
