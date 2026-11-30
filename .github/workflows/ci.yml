@@ -124,7 +124,14 @@ jobs:
           f.readline()
           wait_wake(2, 180)
           keys("x" + "apqapqa")'
-          sleep 3
+          # the autopsy prints the graves once per opening: wait for the
+          # third section, then the machine may lie down
+          i=0
+          until [ "$(grep -c 'grave: TempleOS' serial.log)" -ge 3 ] || [ "$i" -ge 180 ]; do
+            sleep 1
+            i=$((i + 1))
+          done
+          sleep 2
           kill $QPID || true
           cat serial.log
           if grep -q "cpu: fault " serial.log; then
