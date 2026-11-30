@@ -184,6 +184,8 @@ jobs:
               ("graft windows twice", serial.count("graft: the windows are files") == 2),
               ("graft closes twice", serial.count("graft: the seance closes, the tree stands") == 2),
               ("graft frames twice", serial.count("graft: three windows stand, the fourth holds the light") == 2),
+              ("graft scrolls twice", serial.count("graft: the first window scrolls, five climbs to the top") == 2),
+              ("graft speaks twice", serial.count("graft: the fourth window speaks in its frame") == 2),
           ]
           rotten = [name for name, ok in checks if not ok]
           if rotten:
@@ -228,6 +230,8 @@ jobs:
               "graft: a third window rises beside the first",
               "graft: a fourth follows, the light goes with it",
               "graft: three windows stand, the fourth holds the light",
+              "graft: the first window scrolls, five climbs to the top",
+              "graft: the fourth window speaks in its frame",
               "graft: the seance closes, the tree stands",
               "phantom hears: e:6",
               "phantom hears: b:7",

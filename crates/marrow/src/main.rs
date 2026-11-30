@@ -1338,20 +1338,117 @@ fn graft_step() {
                     graft_lies();
                 }
                 console::write(b"graft: three windows stand, the fourth holds the light\n");
-                ask(board, 16, &Message::Clunk { fid: 2 });
+                // wind.c part of the seance: the first window takes a page
+                // of twenty-six lines — more than its paper holds — and the
+                // read must show the climb, not the fall
+                ask(board, 16, &Message::Walk {
+                    fid: 2,
+                    newfid: 3,
+                    path: Vec::from([String::from("wsys"), String::from("1"), String::from("cons")]),
+                });
                 GRAFT_STEP.store(16, Ordering::Relaxed);
             }
             _ => graft_lies(),
         },
         16 => match reply {
+            Message::Walk { .. } => {
+                ask(board, 17, &Message::Write {
+                    fid: 3,
+                    offset: 0,
+                    data: scroll_lines(),
+                });
+                GRAFT_STEP.store(17, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        17 => match reply {
+            Message::WriteReply { count: 198 } => {
+                ask(board, 18, &Message::Read { fid: 3, offset: 0, count: 1200 });
+                GRAFT_STEP.store(18, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        18 => match reply {
+            Message::ReadReply { data } => {
+                // twenty-two rows of paper, twenty-six lines of words: the
+                // first four must have climbed off, "line 5" tops the page
+                let up: Vec<&[u8]> = data.split(|c| *c == b'\n').filter(|l| !l.is_empty()).collect();
+                if up.len() != 22
+                    || !up[0].starts_with(b"line 5")
+                    || !data.ends_with(b"line 26")
+                    || data.starts_with(b"line 1")
+                {
+                    graft_lies();
+                }
+                console::write(b"graft: the first window scrolls, five climbs to the top\n");
+                ask(board, 19, &Message::Walk {
+                    fid: 2,
+                    newfid: 4,
+                    path: Vec::from([String::from("wsys"), String::from("4"), String::from("cons")]),
+                });
+                GRAFT_STEP.store(19, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        19 => match reply {
+            Message::Walk { .. } => {
+                ask(board, 20, &Message::Write {
+                    fid: 4,
+                    offset: 0,
+                    data: Vec::from(&b"the dead speak\nin their frames\n"[..]),
+                });
+                GRAFT_STEP.store(20, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        20 => match reply {
+            Message::WriteReply { count: 31 } => {
+                ask(board, 21, &Message::Read { fid: 4, offset: 0, count: 400 });
+                GRAFT_STEP.store(21, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        21 => match reply {
+            Message::ReadReply { data } => {
+                if data != Vec::from(&b"the dead speak\nin their frames"[..]) {
+                    graft_lies();
+                }
+                console::write(b"graft: the fourth window speaks in its frame\n");
+                ask(board, 22, &Message::Clunk { fid: 2 });
+                GRAFT_STEP.store(22, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        22 => match reply {
             Message::Clunk { .. } => {
                 console::write(b"graft: the seance closes, the tree stands\n");
-                GRAFT_STEP.store(17, Ordering::Relaxed);
+                GRAFT_STEP.store(23, Ordering::Relaxed);
             }
             _ => graft_lies(),
         },
         _ => {}
     }
+}
+
+// scroll_lines(): "line 1" through "line 26", one per row of words, no
+// trailing newline — the last line ends mid-row on the last paper row, so
+// nothing climbs off on its own. Nine short and seventeen long, one
+// hundred ninety-eight bytes of paper.
+fn scroll_lines() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut n = 1;
+    while n <= 26 {
+        if n > 1 {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(b"line ");
+        if n >= 10 {
+            out.push(b'0' + (n / 10) as u8);
+        }
+        out.push(b'0' + (n % 10) as u8);
+        n += 1;
+    }
+    out
 }
 
 // three_windows_stand(): the final list must name exactly the survivors —

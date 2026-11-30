@@ -28,8 +28,13 @@ const BORDER: i32 = 4;
 const FONT_H: i32 = 16;
 const BIG: i32 = 4;
 const WIN_CAP: usize = 8;
-const CONS_CAP: usize = 112;
 const WIN_NONE: usize = usize::MAX;
+// wind.c's paper: each window keeps its own text grid, glyph cells at
+// scale 1, scrolled from the bottom the way scrl.c climbs lines off.
+const CELL: i32 = 8;
+const GRID_COLS_MAX: usize = 56;
+const GRID_ROWS_MAX: usize = 40;
+const GRID_CAP: usize = GRID_COLS_MAX * GRID_ROWS_MAX;
 
 const BOARD_ADDR: u64 = 0x3900_0000;
 const HAND_ADDR: usize = 0x3A00_0000;
@@ -97,8 +102,10 @@ struct Win {
     current: bool,
     name: [u8; 8],
     name_len: usize,
-    cons: [u8; CONS_CAP],
-    cons_len: usize,
+    cols: usize,
+    rows: usize,
+    cursor: usize,
+    text: [u8; GRID_CAP],
 }
 
 impl Win {
@@ -113,8 +120,10 @@ impl Win {
             current: false,
             name: [0; 8],
             name_len: 0,
-            cons: [0; CONS_CAP],
-            cons_len: 0,
+            cols: 1,
+            rows: 1,
+            cursor: 0,
+            text: [b' '; GRID_CAP],
         }
     }
 }
@@ -283,7 +292,8 @@ fn window_new(minx: i32, miny: i32, maxx: i32, maxy: i32, hidden: bool) -> Resul
         w.current = true;
         w.name[..2].copy_from_slice(b"rc");
         w.name_len = 2;
-        w.cons_len = 0;
+        fit_grid(w);
+        grid_clear(w);
         for other in wins[..nw].iter_mut() {
             other.current = false;
         }
@@ -466,6 +476,13 @@ fn wctl_write(buf: &[u8], fid: u32) -> Result<usize, &'static str> {
         w.miny = nminy;
         w.maxx = nmaxx;
         w.maxy = nmaxy;
+        // the paper follows the frame: a move keeps the words, a resize
+        // refits the grid and lays a fresh sheet
+        let (old_cols, old_rows) = (w.cols, w.rows);
+        fit_grid(w);
+        if w.cols != old_cols || w.rows != old_rows {
+            grid_clear(w);
+        }
         return Ok(buf.len());
     }
     if verb == b"scroll" || verb == b"noscroll" || verb == b"top" || verb == b"bottom" || verb == b"set" {
@@ -478,28 +495,62 @@ fn win_by_id_exists(idx: usize) -> bool {
     idx < wins().len()
 }
 
-// cons_write(): a window's cons takes the bytes, keeping the newest, the
-// way a console ring keeps what the reader has not caught yet.
+// cons_write(): a window's cons takes the bytes like a console does —
+// printable glyphs land on the paper cell by cell, a newline opens the
+// next row, and when the cursor walks past the bottom scrl() climbs the
+// paper one row and the oldest line is gone.
 fn cons_write(win: usize, data: &[u8]) -> usize {
     let wins = wins();
     if win >= wins.len() {
         return 0;
     }
     let w = &mut wins[win];
-    let take = data.len().min(CONS_CAP);
-    if take >= CONS_CAP {
-        w.cons[..CONS_CAP].copy_from_slice(&data[data.len() - CONS_CAP..]);
-        w.cons_len = CONS_CAP;
-        return data.len();
+    for &b in data {
+        if b == b'\n' {
+            let row = w.cursor / w.cols + 1;
+            if row >= w.rows {
+                scrl(w);
+            } else {
+                w.cursor = row * w.cols;
+            }
+        } else if (32..127).contains(&b) {
+            if w.cursor >= w.cols * w.rows {
+                scrl(w);
+            }
+            w.text[w.cursor] = b;
+            w.cursor += 1;
+        }
     }
-    if w.cons_len + take > CONS_CAP {
-        let drop = w.cons_len + take - CONS_CAP;
-        w.cons.copy_within(drop..w.cons_len, 0);
-        w.cons_len -= drop;
-    }
-    w.cons[w.cons_len..w.cons_len + take].copy_from_slice(&data[..take]);
-    w.cons_len += take;
     data.len()
+}
+
+// scrl(): the scrl.c move — every row slides one up, the last row is
+// wiped clean, the cursor waits at its start.
+fn scrl(w: &mut Win) {
+    w.text.copy_within(w.cols..w.cols * w.rows, 0);
+    let last = (w.rows - 1) * w.cols;
+    w.text[last..last + w.cols].fill(b' ');
+    w.cursor = last;
+}
+
+// fit_grid(): the paper follows the frame — glyph cells at scale 1
+// across the interior, under the title bar.
+fn fit_grid(w: &mut Win) {
+    let inner_w = ((w.maxx - w.minx) - 2 * BORDER) as usize;
+    let inner_h = ((w.maxy - w.miny) - 2 * BORDER - FONT_H) as usize;
+    w.cols = (inner_w / CELL as usize).min(GRID_COLS_MAX);
+    w.rows = (inner_h / CELL as usize).min(GRID_ROWS_MAX);
+    if w.cols == 0 {
+        w.cols = 1;
+    }
+    if w.rows == 0 {
+        w.rows = 1;
+    }
+}
+
+fn grid_clear(w: &mut Win) {
+    w.text.fill(b' ');
+    w.cursor = 0;
 }
 
 fn wctl_text() -> Vec<u8> {
@@ -646,8 +697,32 @@ fn read(fid: u32, offset: u64, count: u32) -> Message {
                     text: String::from("open a window before reading it"),
                 };
             }
+            // the cons read is the console itself: every row the paper
+            // holds, trailing blanks trimmed, rows joined by newlines,
+            // the empty paper below the last line left out
             let w = &wins()[win];
-            w.cons[..w.cons_len].to_vec()
+            let mut out = Vec::new();
+            let mut last = w.rows;
+            while last > 0 {
+                let row = &w.text[(last - 1) * w.cols..(last - 1) * w.cols + w.cols];
+                let nonblank = row.iter().any(|c| *c != b' ');
+                if nonblank {
+                    break;
+                }
+                last -= 1;
+            }
+            for r in 0..last {
+                if r > 0 {
+                    out.push(b'\n');
+                }
+                let row = &w.text[r * w.cols..r * w.cols + w.cols];
+                let mut line = row;
+                while line.len() > 0 && line[line.len() - 1] == b' ' {
+                    line = &line[..line.len() - 1];
+                }
+                out.extend_from_slice(line);
+            }
+            out
         }
         _ => {
             return Message::Error {
@@ -678,6 +753,8 @@ fn write(fid: u32, _offset: u64, data: &[u8]) -> Message {
         },
         FILE_CONS => {
             let n = cons_write(win, data);
+            // words on the paper change the picture as much as a verb does
+            paint();
             Message::WriteReply { count: n as u32 }
         }
         _ => Message::Error {
@@ -769,9 +846,10 @@ fn poke(screen: &GraftScreen, lx: u64, ly: u64, color: (u8, u8, u8)) {
     }
 }
 
-// glyph(): the TempleOS font, public domain, one u64 per glyph, scale 2 —
-// the same ink the kernel console writes with.
-fn glyph(screen: &GraftScreen, ch: u8, px: u64, py: u64, color: (u8, u8, u8)) {
+// glyph(): the TempleOS font, public domain, one u64 per glyph, eight
+// rows packed from the low byte up, bit 0 the leftmost pixel. The scale
+// is the caller's word: the console writes at 2, the window paper at 1.
+fn glyph(screen: &GraftScreen, ch: u8, px: u64, py: u64, color: (u8, u8, u8), scale: u64) {
     let rows = font::rows(ch);
     let mut gy = 0;
     while gy < 8 {
@@ -780,10 +858,10 @@ fn glyph(screen: &GraftScreen, ch: u8, px: u64, py: u64, color: (u8, u8, u8)) {
         while gx < 8 {
             if bits & (1 << gx) != 0 {
                 let mut dy = 0;
-                while dy < SCALE {
+                while dy < scale {
                     let mut dx = 0;
-                    while dx < SCALE {
-                        poke(screen, px + gx * SCALE + dx, py + gy * SCALE + dy, color);
+                    while dx < scale {
+                        poke(screen, px + gx * scale + dx, py + gy * scale + dy, color);
                         dx += 1;
                     }
                     dy += 1;
@@ -798,7 +876,7 @@ fn glyph(screen: &GraftScreen, ch: u8, px: u64, py: u64, color: (u8, u8, u8)) {
 fn label(screen: &GraftScreen, text: &[u8], px: u64, py: u64, color: (u8, u8, u8)) {
     let mut at = 0;
     for &ch in text {
-        glyph(screen, ch, px + at, py, color);
+        glyph(screen, ch, px + at, py, color, SCALE);
         at += GLYPH * SCALE;
     }
 }
@@ -876,6 +954,25 @@ fn paint() {
             bar,
         );
         label(screen, b"rc", (minx + BORDER + 8) as u64, top, INK);
+        // wind.c's interior: the window's own text, glyph cells on the
+        // paper, row by row — the cons every window keeps
+        let paper_top = (miny + BORDER + FONT_H) as u64;
+        let left = (minx + BORDER) as u64;
+        for r in 0..w.rows {
+            for c in 0..w.cols {
+                let ch = w.text[r * w.cols + c];
+                if ch != b' ' {
+                    glyph(
+                        screen,
+                        ch,
+                        left + c as u64 * CELL as u64,
+                        paper_top + r as u64 * CELL as u64,
+                        INK,
+                        1,
+                    );
+                }
+            }
+        }
     }
 }
 
