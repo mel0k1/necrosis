@@ -13,6 +13,7 @@ pub const BOARD3_ADDR: u64 = 0x3300_0000;
 pub const BOARD4_ADDR: u64 = 0x3600_0000;
 pub const BOARD5_ADDR: u64 = 0x3700_0000;
 pub const BOARD6_ADDR: u64 = 0x3800_0000;
+pub const BOARD7_ADDR: u64 = 0x3900_0000;
 // The driver's ground: handover page, then the virtqueue — 1024 entries,
 // as the device sizes it — then the DMA slots. Every page sits under four
 // gigabytes, where legacy virtio's 32-bit page frames can reach.
@@ -29,6 +30,7 @@ pub const STACK_TOP: u64 = 0x7000_0000;
 pub const STACK2_TOP: u64 = 0x6000_0000;
 pub const STACK3_TOP: u64 = 0x5000_0000;
 pub const STACK4_TOP: u64 = 0x4800_0000;
+pub const STACK5_TOP: u64 = 0x4400_0000;
 pub const STACK_PAGES: u64 = 8;
 
 static mut BUMP_TOP: u64 = 0;

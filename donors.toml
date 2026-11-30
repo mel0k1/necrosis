@@ -4,8 +4,8 @@ born = 1985
 died = 2002
 license = "MIT"
 url = "https://9p.io/plan9"
-organ = "9P protocol, Venti storage, sha1block.c (code transplant), ouija rings, rfork birth from ring 3, the score-indexed block store on disk"
-recipient = "seance, ossuary, sepulcher, ouija, procession"
+organ = "9P protocol, Venti storage, sha1block.c (code transplant), ouija rings, rfork birth from ring 3, the score-indexed block store on disk, rio window system (wctl verbs, the window file server)"
+recipient = "seance, ossuary, sepulcher, ouija, procession, graft"
 
 [mach]
 name = "Mach"
@@ -96,4 +96,5 @@ clock = "unix-v6"
 procession = "plan9, unix-v6"
 autopsy = "mach"
 phoenix = "keykos-eros"
+graft = "plan9"
 vulture = ""

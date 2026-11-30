@@ -17,7 +17,9 @@ cargo build -p phantom --release --target x86_64-unknown-none
 cp target/x86_64-unknown-none/release/phantom "$BUILD/phantom.elf"
 cargo build -p ossuary --release --target x86_64-unknown-none
 cp target/x86_64-unknown-none/release/ossuary "$BUILD/ossuary.elf"
-SEXTON_BIN="$BUILD/sexton.elf" PHANTOM_BIN="$BUILD/phantom.elf" OSSUARY_BIN="$BUILD/ossuary.elf" cargo build -p marrow --release --target x86_64-unknown-none
+cargo build -p graft --release --target x86_64-unknown-none
+cp target/x86_64-unknown-none/release/graft "$BUILD/graft.elf"
+SEXTON_BIN="$BUILD/sexton.elf" PHANTOM_BIN="$BUILD/phantom.elf" OSSUARY_BIN="$BUILD/ossuary.elf" GRAFT_BIN="$BUILD/graft.elf" cargo build -p marrow --release --target x86_64-unknown-none
 cp target/x86_64-unknown-none/release/marrow "$ISO_ROOT/boot/kernel"
 cp tools/requiem/limine.conf "$ISO_ROOT/boot/limine/limine.conf"
 

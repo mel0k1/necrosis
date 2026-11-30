@@ -22,6 +22,11 @@ fn main() {
             "build/ossuary.elf",
             "OSSUARY_BIN_PATH",
         ),
+        (
+            "GRAFT_BIN",
+            "build/graft.elf",
+            "GRAFT_BIN_PATH",
+        ),
     ] {
         let given = match std::env::var(env) {
             Ok(given) => Path::new(&given).to_path_buf(),

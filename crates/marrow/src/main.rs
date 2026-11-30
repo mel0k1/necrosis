@@ -5,6 +5,7 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec;
+use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -26,16 +27,20 @@ mod vm;
 static SEXTON: &[u8] = include_bytes!(env!("SEXTON_BIN_PATH"));
 static PHANTOM: &[u8] = include_bytes!(env!("PHANTOM_BIN_PATH"));
 static OSSUARY: &[u8] = include_bytes!(env!("OSSUARY_BIN_PATH"));
+static GRAFT: &[u8] = include_bytes!(env!("GRAFT_BIN_PATH"));
 static STEP: AtomicU64 = AtomicU64::new(1);
 static BOARD_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD2_FRAME: AtomicU64 = AtomicU64::new(0);
 static OSSUARY_STEP: AtomicU64 = AtomicU64::new(1);
+static GRAFT_STEP: AtomicU64 = AtomicU64::new(1);
+static GRAFT_GO: AtomicBool = AtomicBool::new(false);
 static LICH: AtomicU64 = AtomicU64::new(0);
 static GATE_TOP: AtomicU64 = AtomicU64::new(0);
 static BOARD3_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD4_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD5_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD6_FRAME: AtomicU64 = AtomicU64::new(0);
+static BOARD7_FRAME: AtomicU64 = AtomicU64::new(0);
 static ACOLYTE_STEP: AtomicU64 = AtomicU64::new(1);
 static REAPED: AtomicBool = AtomicBool::new(false);
 // The sepulcher round: zero when idle, 1.. a burial in flight, 101.. an
@@ -198,6 +203,14 @@ pub(crate) fn board6_ref() -> Option<&'static Board> {
     Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
 }
 
+pub(crate) fn board7_ref() -> Option<&'static Board> {
+    let frame_phys = BOARD7_FRAME.load(Ordering::Acquire);
+    if frame_phys == 0 {
+        return None;
+    }
+    Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
+}
+
 // summon_driver_ground(): twelve low pages under the phantom's future
 // feet — handover, virtqueue, DMA slots — and the handover itself, so the
 // driver knows where its ground lies in physical memory. The wire gets
@@ -281,6 +294,7 @@ fn dispatch_inner(frame: *mut cpu::SwitchFrame, gated: bool) -> *const cpu::Swit
         sched::ROLE_SEXTON => session_step(),
         sched::ROLE_OSSUARY => ossuary_step(),
         sched::ROLE_ACOLYTE => helper_step(),
+        sched::ROLE_GRAFT => graft_step(),
         _ => phantom_step(gated),
     }
     schedule(slot)
@@ -1008,6 +1022,291 @@ fn summon_phantom_and_lich() {
         boot::halt();
     }
     console::write(b"seance: calling the gravekeeper again\n");
+    summon_graft();
+}
+
+// summon_graft(): the fourth corpse rises. Its board is live, its ELF is
+// laid on the kernel's tables, and the first question of the rio seance —
+// a version handshake — is already on the wire when it takes its first
+// breath.
+fn summon_graft() {
+    let frame_phys = match vm::alloc_board(vm::BOARD7_ADDR) {
+        Some(frame) => frame,
+        None => {
+            console::serial(b"ouija: no page for the graft board\n");
+            boot::halt();
+        }
+    };
+    BOARD7_FRAME.store(frame_phys, Ordering::Release);
+    unsafe {
+        (*((frame_phys + vm::hhdm()) as *mut Board)).init();
+    }
+    let entry = match vm::load_elf(GRAFT) {
+        Some(entry) => entry,
+        None => {
+            console::serial(b"graft: unreadable corpse\n");
+            boot::halt();
+        }
+    };
+    if !vm::alloc_stack_at(vm::STACK5_TOP) {
+        console::serial(b"graft: no stack to rise on\n");
+        boot::halt();
+    }
+    sched::set_role(4, sched::ROLE_GRAFT);
+    sched::summon(4, entry, vm::STACK5_TOP, 0x202, vm::BOARD7_ADDR);
+    console::write(b"graft: listening on the tree\n");
+    let call = encode_tagged(
+        1,
+        &Message::Version {
+            msize: seance::transport::MAX_MSG as u32,
+            version: String::from(VERSION_9P),
+        },
+    );
+    let board = match board7_ref() {
+        Some(board) => board,
+        None => {
+            console::serial(b"ouija: the graft board is gone\n");
+            boot::halt();
+        }
+    };
+    if !board.post(&board.req, &call) {
+        console::serial(b"ouija: the graft question would not land\n");
+        boot::halt();
+    }
+}
+
+// graft_step(): the kernel's side of the rio seance. The graft serves the
+// tree, the kernel drives it: new windows, a read of the list, the
+// current light moved, a window hidden and buried. Every answer is
+// checked against what the rio book says must stand. The talk starts
+// only after the wire has finished its own piece — one bell at a time.
+fn graft_step() {
+    if !GRAFT_GO.load(Ordering::Acquire) {
+        return;
+    }
+    let board = match board7_ref() {
+        Some(board) => board,
+        None => return,
+    };
+    let bytes = match board.peek(&board.rsp) {
+        Some(bytes) => bytes.to_vec(),
+        None => return,
+    };
+    board.take(&board.rsp);
+    let (_tag, reply) = match decode_reply_tagged(&bytes) {
+        Some(found) => found,
+        None => {
+            console::serial(b"graft: the tree spoke nonsense\n");
+            boot::halt();
+        }
+    };
+    let step = GRAFT_STEP.load(Ordering::Acquire);
+    match step {
+        1 => match reply {
+            Message::Version { .. } => {
+                console::write(b"graft: the windows are files\n");
+                ask(
+                    board,
+                    2,
+                    &Message::Attach {
+                        fid: 1,
+                        afid: 0,
+                        uname: String::from("necromancer"),
+                        aname: String::from("rio"),
+                    },
+                );
+                GRAFT_STEP.store(2, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        2 => match reply {
+            Message::Attach { .. } => {
+                ask(board, 3, &Message::Walk {
+                    fid: 1,
+                    newfid: 2,
+                    path: vec![String::from("wctl")],
+                });
+                GRAFT_STEP.store(3, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        3 => match reply {
+            Message::Walk { .. } => {
+                console::write(b"graft: wctl walks, the rio verbs answer\n");
+                ask(board, 4, &Message::Write {
+                    fid: 2,
+                    offset: 0,
+                    data: Vec::from(&b"new -r 100 100 420 300\n"[..]),
+                });
+                GRAFT_STEP.store(4, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        4 => match reply {
+            Message::WriteReply { count: 23 } => {
+                console::write(b"graft: the first window rises, 320 by 200\n");
+                ask(board, 5, &Message::Write {
+                    fid: 2,
+                    offset: 0,
+                    data: Vec::from(&b"new -r 500 120 760 280\n"[..]),
+                });
+                GRAFT_STEP.store(5, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        5 => match reply {
+            Message::WriteReply { .. } => {
+                console::write(b"graft: a second window rises beside it\n");
+                ask(board, 6, &Message::Read { fid: 2, offset: 0, count: 200 });
+                GRAFT_STEP.store(6, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        6 => match reply {
+            Message::ReadReply { data } => {
+                if !two_windows_stand(&data, 2) {
+                    graft_lies();
+                }
+                console::write(b"graft: two windows walk, the second is current\n");
+                ask(board, 7, &Message::Write {
+                    fid: 2,
+                    offset: 0,
+                    data: Vec::from(&b"current -id 1\n"[..]),
+                });
+                GRAFT_STEP.store(7, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        7 => match reply {
+            Message::WriteReply { .. } => {
+                ask(board, 8, &Message::Read { fid: 2, offset: 0, count: 200 });
+                GRAFT_STEP.store(8, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        8 => match reply {
+            Message::ReadReply { data } => {
+                if !two_windows_stand(&data, 1) {
+                    graft_lies();
+                }
+                console::write(b"graft: the current moved to the first window\n");
+                ask(board, 9, &Message::Write {
+                    fid: 2,
+                    offset: 0,
+                    data: Vec::from(&b"hide -id 2\n"[..]),
+                });
+                GRAFT_STEP.store(9, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        9 => match reply {
+            Message::WriteReply { .. } => {
+                ask(board, 10, &Message::Read { fid: 2, offset: 0, count: 200 });
+                GRAFT_STEP.store(10, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        10 => match reply {
+            Message::ReadReply { data } => {
+                if !window_hidden(&data, 2) {
+                    graft_lies();
+                }
+                console::write(b"graft: the second window hides\n");
+                ask(board, 11, &Message::Write {
+                    fid: 2,
+                    offset: 0,
+                    data: Vec::from(&b"delete -id 2\n"[..]),
+                });
+                GRAFT_STEP.store(11, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        11 => match reply {
+            Message::WriteReply { .. } => {
+                ask(board, 12, &Message::Read { fid: 2, offset: 0, count: 200 });
+                GRAFT_STEP.store(12, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        12 => match reply {
+            Message::ReadReply { data } => {
+                if !one_window_left(&data) {
+                    graft_lies();
+                }
+                console::write(b"graft: the second window is buried, one walks\n");
+                ask(board, 13, &Message::Clunk { fid: 2 });
+                GRAFT_STEP.store(13, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        13 => match reply {
+            Message::Clunk { .. } => {
+                console::write(b"graft: the seance closes, the tree stands\n");
+                GRAFT_STEP.store(14, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        _ => {}
+    }
+}
+
+fn graft_lies() -> ! {
+    console::write(b"graft: the tree lies\n");
+    boot::halt();
+}
+
+// two_windows_stand(): the wctl read must name both windows, each with
+// its rectangle, and the named id must be the one wearing the light.
+fn two_windows_stand(data: &[u8], current: u32) -> bool {
+    let lines: Vec<&[u8]> = data.split(|c| *c == b'\n').filter(|l| !l.is_empty()).collect();
+    if lines.len() != 2 {
+        return false;
+    }
+    let first = cols(lines[0]);
+    let second = cols(lines[1]);
+    if first.is_empty() || second.is_empty() {
+        return false;
+    }
+    let ids = (first[0], second[0]);
+    if ids != (1, 2) {
+        return false;
+    }
+    // the wctl line: id hidden real current minx miny maxx maxy name
+    let cur = if current == 1 { &first } else { &second };
+    let other = if current == 1 { &second } else { &first };
+    cur[3] == 1 && other[3] == 0
+}
+
+fn window_hidden(data: &[u8], id: u32) -> bool {
+    for line in data.split(|c| *c == b'\n').filter(|l| !l.is_empty()) {
+        let cols = cols(line);
+        if cols.len() >= 8 && cols[0] == id {
+            return cols[1] == 1 && cols[2] == 0;
+        }
+    }
+    false
+}
+
+fn one_window_left(data: &[u8]) -> bool {
+    let lines: Vec<&[u8]> = data.split(|c| *c == b'\n').filter(|l| !l.is_empty()).collect();
+    lines.len() == 1 && cols(lines[0]).first() == Some(&1)
+}
+
+fn cols(line: &[u8]) -> Vec<u32> {
+    let mut out = Vec::new();
+    for token in line.split(|c| *c == b' ') {
+        if token.is_empty() {
+            continue;
+        }
+        if token.iter().all(|c| c.is_ascii_digit()) {
+            let mut v: u32 = 0;
+            for c in token {
+                v = v * 10 + (c - b'0') as u32;
+            }
+            out.push(v);
+        }
+    }
+    out
 }
 
 fn phantom_step(gated: bool) {
@@ -1039,10 +1338,16 @@ fn phantom_step(gated: bool) {
         } else if frame[0] == b'W' {
             // The wire speaks at the driver's entry, before the nap: probe,
             // gateway, echoes — each line a frame the driver posted and the
-            // gate prints. Keys never ring a capital W.
+            // gate prints. Keys never ring a capital W. The last echo is
+            // also the graft's starting bell: the rio seance waits until
+            // the wire has said its piece, so the two talks never tangle.
             console::write(b"cobweb: ");
             console::write(&frame[1..]);
             console::write(b"\n");
+            if frame[1..].starts_with(b"3 echoes") {
+                GRAFT_GO.store(true, Ordering::Release);
+                sched::wakeup(4);
+            }
         } else {
             console::write(b"phantom hears: ");
             console::write(&frame);

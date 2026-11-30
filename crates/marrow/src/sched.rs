@@ -34,6 +34,7 @@ pub const ROLE_SEXTON: u64 = 1;
 pub const ROLE_OSSUARY: u64 = 2;
 pub const ROLE_PHANTOM: u64 = 3;
 pub const ROLE_ACOLYTE: u64 = 4;
+pub const ROLE_GRAFT: u64 = 5;
 
 #[derive(Clone, Copy)]
 pub struct Proc {

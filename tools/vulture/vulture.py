@@ -17,8 +17,8 @@ ALLOWED = {
 
 # The organs the kernel actually carries. Every one of them must have a
 # line in [pedigree] — an organ with no recorded grave rots the whole
-# morgue. Graft and Necromancer still lie in the morgue unraised, so they
-# need no donors yet.
+# morgue. Necromancer still lies in the morgue unraised, so it needs no
+# donor yet; Graft rose in requiem 1.4, carrying the rio window system.
 ORGANS = {
     "marrow",
     "seance",
@@ -33,6 +33,7 @@ ORGANS = {
     "procession",
     "autopsy",
     "phoenix",
+    "graft",
     "vulture",
 }
 

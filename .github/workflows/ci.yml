@@ -162,10 +162,11 @@ jobs:
           grep -q "pedigree: vulture <- our own soil, no donor to thank" serial.log
           grep -q "pedigree: autopsy <- Mach" serial.log
           grep -q "pedigree: phoenix <- KeyKOS and EROS" serial.log
+          grep -q "pedigree: graft <- Plan 9 from Bell Labs" serial.log
           grep -q "pedigree: clock <- Research Unix Sixth Edition" serial.log
-          grep -c "^pedigree:" serial.log | grep -qx 28
+          grep -c "^pedigree:" serial.log | grep -qx 30
           grep -q "autopsy: the graves" serial.log
-          grep -q "grave: Plan 9 from Bell Labs \[MIT\] 9P protocol, Venti storage, sha1block.c (code transplant), ouija rings, rfork birth from ring 3, the score-indexed block store on disk -> seance, ossuary, sepulcher, ouija, procession" serial.log
+          grep -q "grave: Plan 9 from Bell Labs \[MIT\] 9P protocol, Venti storage, sha1block.c (code transplant), ouija rings, rfork birth from ring 3, the score-indexed block store on disk, rio window system (wctl verbs, the window file server) -> seance, ossuary, sepulcher, ouija, procession, graft" serial.log
           grep -q "grave: Research Unix Sixth Edition \[BSD-3-Clause\] boot sequence, process table (rund/swtch/sleep/wakeup), clock tick and alarms, fork exit and wait -> requiem, marrow, lich, clock, procession" serial.log
           grep -q "grave: TempleOS \[Public-Domain\] 8x8 font -> marrow" serial.log
           grep -c "^grave:" serial.log | grep -qx 30
@@ -197,6 +198,14 @@ jobs:
           grep -q "board 4: req " serial.log
           grep -q "board 5: req " serial.log
           grep -q "board 6: req " serial.log
+          grep -q "board 7: req " serial.log
+          grep -c "graft: the windows are files" serial.log | grep -qx 2
+          grep -c "graft: the first window rises, 320 by 200" serial.log | grep -qx 2
+          grep -c "graft: two windows walk, the second is current" serial.log | grep -qx 2
+          grep -c "graft: the current moved to the first window" serial.log | grep -qx 2
+          grep -c "graft: the second window hides" serial.log | grep -qx 2
+          grep -c "graft: the second window is buried, one walks" serial.log | grep -qx 2
+          grep -c "graft: the seance closes, the tree stands" serial.log | grep -qx 2
           grep -q "autopsy: counters step=8" serial.log
           grep -c "phoenix: the bell tolls, marrow dies" serial.log | grep -qx 2
           grep -c "phoenix: the marrow is ash" serial.log | grep -qx 2
@@ -217,6 +226,7 @@ jobs:
           def at_after(s, start):
               return next(i for i, l in enumerate(lines) if i > start and s in l)
           order = [
+              "graft: listening on the tree",
               "sepulcher: the disk answers, 32768 sectors",
               "clock: the phantom naps 300 ticks",
               "seance: the procession is called",
@@ -231,6 +241,15 @@ jobs:
               "cobweb: the wire answers",
               "cobweb: the gateway answers",
               "cobweb: 3 echoes came home",
+              "graft: the windows are files",
+              "graft: wctl walks, the rio verbs answer",
+              "graft: the first window rises, 320 by 200",
+              "graft: a second window rises beside it",
+              "graft: two windows walk, the second is current",
+              "graft: the current moved to the first window",
+              "graft: the second window hides",
+              "graft: the second window is buried, one walks",
+              "graft: the seance closes, the tree stands",
               "phantom hears: e:6",
               "phantom hears: b:7",
               "sepulcher: buried cc0e863a99ed4b023fe6df15fb2020a9179b7dd2",

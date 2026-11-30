@@ -1,0 +1,703 @@
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+use core::arch::asm;
+use core::panic::PanicInfo;
+
+use seance::transport::{Board, MAX_MSG};
+use seance::{decode_request_tagged, encode_tagged, Message, VERSION_9P};
+
+// Graft holds the window model of a dead system. The vendored sources one
+// floor down — vendor/rio/wctl.c and fsys.c — are the law this organ
+// obeys: windows are files, wctl speaks the rio verbs, and every window
+// keeps a cons of its own. The screen has not reached ring 3 yet, so the
+// rectangles here are honest arithmetic without pixels.
+const SCREEN_W: i32 = 1280;
+const SCREEN_H: i32 = 800;
+const BORDER: i32 = 4;
+const FONT_H: i32 = 16;
+const BIG: i32 = 4;
+const WIN_CAP: usize = 8;
+const CONS_CAP: usize = 112;
+const WIN_NONE: usize = usize::MAX;
+
+const BOARD_ADDR: u64 = 0x3900_0000;
+
+struct Heap;
+
+const POOL_LEN: usize = 65536;
+static mut POOL: [u8; POOL_LEN] = [0; POOL_LEN];
+static mut POOL_AT: usize = 0;
+
+unsafe impl GlobalAlloc for Heap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout.size() == 0 {
+            return core::ptr::null_mut();
+        }
+        let at = core::ptr::addr_of_mut!(POOL_AT).as_mut().unwrap();
+        let spot = (*at + layout.align() - 1) & !(layout.align() - 1);
+        if spot + layout.size() > POOL_LEN {
+            return core::ptr::null_mut();
+        }
+        *at = spot + layout.size();
+        core::ptr::addr_of_mut!(POOL).cast::<u8>().add(spot)
+    }
+
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+}
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    loop {
+        unsafe {
+            asm!("pause", options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
+const FILE_NONE: u8 = 0;
+const FILE_WCTL: u8 = 1;
+const FILE_CONS: u8 = 2;
+const FILE_WINID: u8 = 3;
+const FILE_WSYS: u8 = 4;
+
+const FID_CAP: usize = 16;
+static mut FID_KIND: [u8; FID_CAP] = [FILE_NONE; FID_CAP];
+static mut FID_WIN: [usize; FID_CAP] = [WIN_NONE; FID_CAP];
+
+#[derive(Clone, Copy)]
+struct Win {
+    id: u32,
+    minx: i32,
+    miny: i32,
+    maxx: i32,
+    maxy: i32,
+    hidden: bool,
+    current: bool,
+    name: [u8; 8],
+    name_len: usize,
+    cons: [u8; CONS_CAP],
+    cons_len: usize,
+}
+
+impl Win {
+    const fn empty() -> Win {
+        Win {
+            id: 0,
+            minx: 0,
+            miny: 0,
+            maxx: 0,
+            maxy: 0,
+            hidden: false,
+            current: false,
+            name: [0; 8],
+            name_len: 0,
+            cons: [0; CONS_CAP],
+            cons_len: 0,
+        }
+    }
+}
+
+static mut NW: usize = 0;
+static mut WINS: [Win; WIN_CAP] = [Win::empty(); WIN_CAP];
+static mut NEXT_ID: u32 = 0;
+static mut CASCADE: usize = 0;
+
+fn wins() -> &'static mut [Win] {
+    unsafe {
+        let nw = *core::ptr::addr_of!(NW).as_ref().unwrap();
+        let wins = core::ptr::addr_of_mut!(WINS).as_mut().unwrap();
+        &mut wins[..nw]
+    }
+}
+
+fn win_by_id(id: u32) -> Option<usize> {
+    wins().iter().position(|w| w.id == id)
+}
+
+fn remember(fid: u32, kind: u8, win: usize) {
+    unsafe {
+        let kind_at = core::ptr::addr_of_mut!(FID_KIND).as_mut().unwrap();
+        let win_at = core::ptr::addr_of_mut!(FID_WIN).as_mut().unwrap();
+        let slot = (fid % FID_CAP as u32) as usize;
+        kind_at[slot] = kind;
+        win_at[slot] = win;
+    }
+}
+
+fn recall(fid: u32) -> (u8, usize) {
+    unsafe {
+        let kind_at = core::ptr::addr_of!(FID_KIND).as_ref().unwrap();
+        let win_at = core::ptr::addr_of!(FID_WIN).as_ref().unwrap();
+        let slot = (fid % FID_CAP as u32) as usize;
+        (kind_at[slot], win_at[slot])
+    }
+}
+
+fn forget(fid: u32) {
+    remember(fid, FILE_NONE, WIN_NONE);
+}
+
+// The rio arithmetic, wctl.c: a window must sit inside the screen, show
+// border and title, and stay reasonable in size.
+fn goodrect(minx: i32, miny: i32, maxx: i32, maxy: i32) -> bool {
+    if maxx <= minx || maxy <= miny {
+        return false;
+    }
+    let dx = maxx - minx;
+    let dy = maxy - miny;
+    if dx < 100 || dy < 3 * FONT_H {
+        return false;
+    }
+    if dx >= SCREEN_W && dy >= SCREEN_H {
+        return false;
+    }
+    if dx > BIG * SCREEN_W || dy > BIG * SCREEN_W {
+        return false;
+    }
+    true
+}
+
+// newrect(): the cascade — each new window opens a little south-east of
+// the last, ten steps and back, as wctl.c does it.
+fn newrect() -> (i32, i32, i32, i32) {
+    unsafe {
+        let i = *core::ptr::addr_of!(CASCADE).as_ref().unwrap();
+        let dx = 600.min(SCREEN_W - 2 * BORDER);
+        let dy = 400.min(SCREEN_H - 2 * BORDER);
+        let minx = 32 + 16 * (i as i32);
+        let miny = 32 + 16 * (i as i32);
+        *core::ptr::addr_of_mut!(CASCADE).as_mut().unwrap() = (i + 1) % 10;
+        (minx, miny, minx + dx, miny + dy)
+    }
+}
+
+// shift(): pull the rectangle back onto the screen, whole, as
+// rectonscreen() does.
+fn shift(minp: &mut i32, maxp: &mut i32, min: i32, max: i32) {
+    if *minp < min {
+        *maxp += min - *minp;
+        *minp = min;
+    }
+    if *maxp > max {
+        *minp += max - *maxp;
+        *maxp = max;
+    }
+}
+
+fn onscreen(minx: i32, miny: i32, maxx: i32, maxy: i32) -> (i32, i32, i32, i32) {
+    let mut minx = minx;
+    let mut miny = miny;
+    let mut maxx = maxx;
+    let mut maxy = maxy;
+    shift(&mut minx, &mut maxx, 0, SCREEN_W);
+    shift(&mut miny, &mut maxy, 0, SCREEN_H);
+    (minx, miny, maxx, maxy)
+}
+
+// The scanner: one word at a time, tabs and spaces between, the way
+// word() walks the request in wctl.c.
+fn word(buf: &[u8], mut at: usize) -> Option<(usize, usize)> {
+    while at < buf.len() && (buf[at] == b' ' || buf[at] == b'\t' || buf[at] == b'\n') {
+        at += 1;
+    }
+    let start = at;
+    while at < buf.len() && buf[at] != b' ' && buf[at] != b'\t' && buf[at] != b'\n' {
+        at += 1;
+    }
+    if start == at {
+        return None;
+    }
+    Some((start, at))
+}
+
+fn word_is(buf: &[u8], span: (usize, usize), s: &[u8]) -> bool {
+    buf[span.0..span.1] == *s
+}
+
+fn word_num(buf: &[u8], span: (usize, usize)) -> Option<i32> {
+    let mut v: i32 = 0;
+    let mut neg = false;
+    let mut at = span.0;
+    if at < span.1 && (buf[at] == b'-' || buf[at] == b'+') {
+        neg = buf[at] == b'-';
+        at += 1;
+    }
+    if at == span.1 {
+        return None;
+    }
+    while at < span.1 {
+        let c = buf[at];
+        if !(b'0'..=b'9').contains(&c) {
+            return None;
+        }
+        v = v * 10 + (c - b'0') as i32;
+        at += 1;
+    }
+    Some(if neg { -v } else { v })
+}
+
+// window_new(): raise a window. The newest one is the current one, as
+// wcurrent() makes it in rio.
+fn window_new(minx: i32, miny: i32, maxx: i32, maxy: i32, hidden: bool) -> Result<(), &'static str> {
+    let (minx, miny, maxx, maxy) = onscreen(minx, miny, maxx, maxy);
+    if !goodrect(minx, miny, maxx, maxy) {
+        return Err("bad rectangle in wctl request");
+    }
+    unsafe {
+        let nw = *core::ptr::addr_of!(NW).as_ref().unwrap();
+        if nw >= WIN_CAP {
+            return Err("the screen is full of windows");
+        }
+        let id = *core::ptr::addr_of!(NEXT_ID).as_ref().unwrap() + 1;
+        *core::ptr::addr_of_mut!(NEXT_ID).as_mut().unwrap() = id;
+        let wins = core::ptr::addr_of_mut!(WINS).as_mut().unwrap();
+        let w = &mut wins[nw];
+        w.id = id;
+        w.minx = minx;
+        w.miny = miny;
+        w.maxx = maxx;
+        w.maxy = maxy;
+        w.hidden = hidden;
+        w.current = true;
+        w.name[..2].copy_from_slice(b"rc");
+        w.name_len = 2;
+        w.cons_len = 0;
+        for other in wins[..nw].iter_mut() {
+            other.current = false;
+        }
+        *core::ptr::addr_of_mut!(NW).as_mut().unwrap() = nw + 1;
+    }
+    Ok(())
+}
+
+fn window_delete(id: u32) -> Result<(), &'static str> {
+    unsafe {
+        let nw = *core::ptr::addr_of!(NW).as_ref().unwrap();
+        let wins = core::ptr::addr_of_mut!(WINS).as_mut().unwrap();
+        let mut hit = WIN_NONE;
+        for i in 0..nw {
+            if wins[i].id == id {
+                hit = i;
+                break;
+            }
+        }
+        if hit == WIN_NONE {
+            return Err("no such window id");
+        }
+        for i in hit..nw - 1 {
+            wins[i] = wins[i + 1];
+        }
+        wins[nw - 1] = Win::empty();
+        *core::ptr::addr_of_mut!(NW).as_mut().unwrap() = nw - 1;
+        // the list may have lost its current window: the newest one takes
+        // the light, the way rio re-tops when a window dies
+        let nw = *core::ptr::addr_of!(NW).as_ref().unwrap();
+        if nw > 0 && !wins[..nw].iter().any(|w| w.current) {
+            wins[nw - 1].current = true;
+        }
+    }
+    Ok(())
+}
+
+// wctl_write(): the rio verbs, one line of wctl text. The parse follows
+// parsewctl(): the verb first, then the parameters, the rectangle either
+// absolute (-r), relative (-dx -dy -minx...) or the cascade default.
+// A verb aimed at a window either names it with -id or borrows the one
+// the fid holds, as writewctl() does with x->f->w.
+fn wctl_write(buf: &[u8], fid: u32) -> Result<usize, &'static str> {
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while let Some(span) = word(buf, at) {
+        spans.push(span);
+        at = span.1;
+    }
+    if spans.is_empty() {
+        return Err("unrecognized wctl command");
+    }
+    let verb = &buf[spans[0].0..spans[0].1];
+    let mut minx = 0;
+    let mut miny = 0;
+    let mut maxx = 0;
+    let mut maxy = 0;
+    let mut dx = 0;
+    let mut dy = 0;
+    let mut rect_set = false;
+    let mut hidden = false;
+    let mut target: u32 = 0;
+    let mut have_target = false;
+    let mut i = 1;
+    while i < spans.len() {
+        let p = spans[i];
+        if word_is(buf, p, b"-r") {
+            let mut got = [0i32; 4];
+            for k in 0..4 {
+                i += 1;
+                if i >= spans.len() {
+                    return Err("missing or bad wctl parameter");
+                }
+                match word_num(buf, spans[i]) {
+                    Some(v) => got[k] = v,
+                    None => return Err("missing or bad wctl parameter"),
+                }
+            }
+            minx = got[0];
+            miny = got[1];
+            maxx = got[2];
+            maxy = got[3];
+            rect_set = true;
+        } else if word_is(buf, p, b"-dx") {
+            i += 1;
+            if i >= spans.len() {
+                return Err("missing or bad wctl parameter");
+            }
+            dx = word_num(buf, spans[i]).ok_or("missing or bad wctl parameter")?;
+        } else if word_is(buf, p, b"-dy") {
+            i += 1;
+            if i >= spans.len() {
+                return Err("missing or bad wctl parameter");
+            }
+            dy = word_num(buf, spans[i]).ok_or("missing or bad wctl parameter")?;
+        } else if word_is(buf, p, b"-hide") {
+            hidden = true;
+        } else if word_is(buf, p, b"-id") {
+            i += 1;
+            if i >= spans.len() {
+                return Err("missing or bad wctl parameter");
+            }
+            target = word_num(buf, spans[i]).ok_or("no such window id")? as u32;
+            have_target = true;
+        } else if word_is(buf, p, b"-pid") {
+            i += 1;
+        } else {
+            return Err("unrecognized wctl parameter");
+        }
+        i += 1;
+    }
+    if have_target && win_by_id(target).is_none() {
+        return Err("no such window id");
+    }
+    if verb == b"new" {
+        let (nminx, nminy, nmaxx, nmaxy) = if rect_set {
+            (minx, miny, maxx, maxy)
+        } else {
+            let (a, b, c, d) = newrect();
+            (a, b, if dx > 0 { a + dx } else { c }, if dy > 0 { b + dy } else { d })
+        };
+        window_new(nminx, nminy, nmaxx, nmaxy, hidden)?;
+        return Ok(buf.len());
+    }
+    let (_kind, held) = recall(fid);
+    let idx = if have_target {
+        win_by_id(target).unwrap_or(WIN_NONE)
+    } else if held != WIN_NONE && win_by_id_exists(held) {
+        held
+    } else {
+        return Err("no such window id");
+    };
+    if idx == WIN_NONE || idx >= wins().len() {
+        return Err("no such window id");
+    }
+    if verb == b"delete" {
+        window_delete(wins()[idx].id)?;
+        return Ok(buf.len());
+    }
+    if verb == b"current" {
+        for (k, w) in wins().iter_mut().enumerate() {
+            w.current = k == idx;
+        }
+        return Ok(buf.len());
+    }
+    if verb == b"hide" {
+        if wins()[idx].hidden {
+            return Err("window already hidden");
+        }
+        wins()[idx].hidden = true;
+        return Ok(buf.len());
+    }
+    if verb == b"unhide" {
+        if !wins()[idx].hidden {
+            return Err("window not hidden");
+        }
+        wins()[idx].hidden = false;
+        return Ok(buf.len());
+    }
+    if verb == b"move" || verb == b"resize" {
+        let (w0, w1, w2, w3) = {
+            let w = &wins()[idx];
+            (w.minx, w.miny, w.maxx, w.maxy)
+        };
+        let (nminx, nminy, nmaxx, nmaxy) = if verb == b"move" {
+            let (atx, aty) = if rect_set { (minx, miny) } else { (w0, w1) };
+            (atx, aty, atx + (w2 - w0), aty + (w3 - w1))
+        } else {
+            let keep = if rect_set { (minx, miny) } else { (w0, w1) };
+            let new_dx = if dx > 0 { dx } else { w2 - w0 };
+            let new_dy = if dy > 0 { dy } else { w3 - w1 };
+            (keep.0, keep.1, keep.0 + new_dx, keep.1 + new_dy)
+        };
+        let (nminx, nminy, nmaxx, nmaxy) = onscreen(nminx, nminy, nmaxx, nmaxy);
+        if !goodrect(nminx, nminy, nmaxx, nmaxy) {
+            return Err("bad rectangle in wctl request");
+        }
+        let w = &mut wins()[idx];
+        w.minx = nminx;
+        w.miny = nminy;
+        w.maxx = nmaxx;
+        w.maxy = nmaxy;
+        return Ok(buf.len());
+    }
+    if verb == b"scroll" || verb == b"noscroll" || verb == b"top" || verb == b"bottom" || verb == b"set" {
+        return Ok(buf.len());
+    }
+    Err("unrecognized wctl command")
+}
+
+fn win_by_id_exists(idx: usize) -> bool {
+    idx < wins().len()
+}
+
+// cons_write(): a window's cons takes the bytes, keeping the newest, the
+// way a console ring keeps what the reader has not caught yet.
+fn cons_write(win: usize, data: &[u8]) -> usize {
+    let wins = wins();
+    if win >= wins.len() {
+        return 0;
+    }
+    let w = &mut wins[win];
+    let take = data.len().min(CONS_CAP);
+    if take >= CONS_CAP {
+        w.cons[..CONS_CAP].copy_from_slice(&data[data.len() - CONS_CAP..]);
+        w.cons_len = CONS_CAP;
+        return data.len();
+    }
+    if w.cons_len + take > CONS_CAP {
+        let drop = w.cons_len + take - CONS_CAP;
+        w.cons.copy_within(drop..w.cons_len, 0);
+        w.cons_len -= drop;
+    }
+    w.cons[w.cons_len..w.cons_len + take].copy_from_slice(&data[..take]);
+    w.cons_len += take;
+    data.len()
+}
+
+fn wctl_text() -> Vec<u8> {
+    let mut out = Vec::new();
+    for w in wins().iter() {
+        push_num(&mut out, w.id as u32);
+        out.push(b' ');
+        push_num(&mut out, w.hidden as u32);
+        out.push(b' ');
+        push_num(&mut out, (!w.hidden) as u32);
+        out.push(b' ');
+        push_num(&mut out, w.current as u32);
+        out.push(b' ');
+        push_num(&mut out, w.minx as u32);
+        out.push(b' ');
+        push_num(&mut out, w.miny as u32);
+        out.push(b' ');
+        push_num(&mut out, w.maxx as u32);
+        out.push(b' ');
+        push_num(&mut out, w.maxy as u32);
+        out.push(b' ');
+        out.extend_from_slice(&w.name[..w.name_len]);
+        out.push(b'\n');
+    }
+    out
+}
+
+fn push_num(out: &mut Vec<u8>, v: u32) {
+    if v == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut digits = [0u8; 10];
+    let mut i = digits.len();
+    let mut v = v;
+    while v > 0 {
+        i -= 1;
+        digits[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    out.extend_from_slice(&digits[i..]);
+}
+
+fn serve(msg: &Message) -> Message {
+    match msg {
+        Message::Version { .. } => Message::Version {
+            msize: MAX_MSG as u32,
+            version: String::from(VERSION_9P),
+        },
+        Message::Attach { fid, .. } => Message::Attach {
+            fid: *fid,
+            afid: 0,
+            uname: String::from("necromancer"),
+            aname: String::from("rio"),
+        },
+        Message::Walk { fid, newfid, path } => walk(*fid, *newfid, path),
+        Message::Read { fid, offset, count } => read(*fid, *offset, *count),
+        Message::Write { fid, offset, data } => write(*fid, *offset, data),
+        Message::Clunk { fid } => {
+            forget(*fid);
+            Message::Clunk { fid: *fid }
+        }
+        _ => Message::Error {
+            text: String::from("the tree is silent"),
+        },
+    }
+}
+
+fn walk(fid: u32, newfid: u32, path: &[String]) -> Message {
+    forget(newfid);
+    if path.len() == 1 && path[0] == "wctl" {
+        remember(newfid, FILE_WCTL, WIN_NONE);
+        return Message::Walk {
+            fid,
+            newfid,
+            path: Vec::new(),
+        };
+    }
+    if path.len() == 1 && path[0] == "wsys" {
+        remember(newfid, FILE_WSYS, WIN_NONE);
+        return Message::Walk {
+            fid,
+            newfid,
+            path: Vec::new(),
+        };
+    }
+    if path.len() == 3 && path[0] == "wsys" {
+        let id: u32 = match path[1].parse() {
+            Ok(id) => id,
+            Err(_) => {
+                return Message::Error {
+                    text: String::from("no such window"),
+                }
+            }
+        };
+        let idx = match win_by_id(id) {
+            Some(idx) => idx,
+            None => {
+                return Message::Error {
+                    text: String::from("no such window"),
+                }
+            }
+        };
+        if path[2] == "cons" {
+            remember(newfid, FILE_CONS, idx);
+            return Message::Walk {
+                fid,
+                newfid,
+                path: Vec::new(),
+            };
+        }
+        if path[2] == "winid" {
+            remember(newfid, FILE_WINID, idx);
+            return Message::Walk {
+                fid,
+                newfid,
+                path: Vec::new(),
+            };
+        }
+    }
+    Message::Error {
+        text: String::from("no such grave"),
+    }
+}
+
+fn read(fid: u32, offset: u64, count: u32) -> Message {
+    let (kind, win) = recall(fid);
+    let source: Vec<u8> = match kind {
+        FILE_WCTL => wctl_text(),
+        FILE_WINID => {
+            if win >= wins().len() {
+                return Message::Error {
+                    text: String::from("open a window before reading it"),
+                };
+            }
+            let id = wins()[win].id;
+            let mut out = Vec::new();
+            push_num(&mut out, id);
+            out
+        }
+        FILE_CONS => {
+            if win >= wins().len() {
+                return Message::Error {
+                    text: String::from("open a window before reading it"),
+                };
+            }
+            let w = &wins()[win];
+            w.cons[..w.cons_len].to_vec()
+        }
+        _ => {
+            return Message::Error {
+                text: String::from("open a grave before reading it"),
+            }
+        }
+    };
+    let from = (offset as usize).min(source.len());
+    let upto = from.saturating_add(count as usize).min(source.len());
+    Message::ReadReply {
+        data: source[from..upto].to_vec(),
+    }
+}
+
+fn write(fid: u32, _offset: u64, data: &[u8]) -> Message {
+    let (kind, win) = recall(fid);
+    match kind {
+        FILE_WCTL => match wctl_write(data, fid) {
+            Ok(n) => Message::WriteReply { count: n as u32 },
+            Err(text) => Message::Error {
+                text: String::from(text),
+            },
+        },
+        FILE_CONS => {
+            let n = cons_write(win, data);
+            Message::WriteReply { count: n as u32 }
+        }
+        _ => Message::Error {
+            text: String::from("this file does not take words"),
+        },
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn _graft_entry(board_addr: usize) -> ! {
+    unsafe {
+        asm!(
+            "mov ds, ax",
+            "mov es, ax",
+            in("ax") 0x23u16,
+            options(nostack, preserves_flags)
+        );
+    }
+    let board = unsafe { &*(board_addr as *const Board) };
+    loop {
+        let frame = match board.peek(&board.req) {
+            Some(frame) => frame.to_vec(),
+            None => vec![],
+        };
+        if !frame.is_empty() {
+            if let Some((tag, msg)) = decode_request_tagged(&frame) {
+                let reply = serve(&msg);
+                let bytes = encode_tagged(tag, &reply);
+                if board.post(&board.rsp, &bytes) {
+                    board.take(&board.req);
+                }
+            } else {
+                board.take(&board.req);
+            }
+        }
+        unsafe {
+            asm!("int 0x80");
+        }
+    }
+}
