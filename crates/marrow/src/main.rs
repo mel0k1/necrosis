@@ -1028,7 +1028,10 @@ fn summon_phantom_and_lich() {
 // summon_graft(): the fourth corpse rises. Its board is live, its ELF is
 // laid on the kernel's tables, and the first question of the rio seance —
 // a version handshake — is already on the wire when it takes its first
-// breath.
+// breath. The handover page tells the painter where the screen lives:
+// magic GFT1, then the framebuffer mapped user-writable, then geometry
+// and the channel masks, so graft lays its frames with the same ink the
+// console writes with.
 fn summon_graft() {
     let frame_phys = match vm::alloc_board(vm::BOARD7_ADDR) {
         Some(frame) => frame,
@@ -1040,6 +1043,64 @@ fn summon_graft() {
     BOARD7_FRAME.store(frame_phys, Ordering::Release);
     unsafe {
         (*((frame_phys + vm::hhdm()) as *mut Board)).init();
+    }
+    let hand_phys = match vm::alloc_region_low(vm::GRAFT_HAND_ADDR, vm::GRAFT_HAND_PAGES) {
+        Some(base) => base,
+        None => {
+            console::serial(b"graft: no ground for the handover\n");
+            boot::halt();
+        }
+    };
+    let mut fb_virt: u64 = 0;
+    let mut hand: [u64; 9] = [0; 9];
+    if let Some(fb) = boot::framebuffer() {
+        if fb.memory_model == 1 && fb.bpp == 32 {
+            let phys = (fb.address as u64).saturating_sub(vm::hhdm());
+            let bytes = fb.pitch.saturating_mul(fb.height);
+            let pages = bytes.saturating_add(0xfff) / 0x1000;
+            if pages > 0 && pages <= vm::GRAFT_FB_MAX_PAGES {
+                let mut page = 0;
+                let mut ok = true;
+                while page < pages {
+                    if !vm::map_shared(
+                        vm::GRAFT_FB_ADDR + page * 0x1000,
+                        phys + page * 0x1000,
+                        true,
+                    ) {
+                        ok = false;
+                        break;
+                    }
+                    page += 1;
+                }
+                if ok {
+                    fb_virt = vm::GRAFT_FB_ADDR;
+                    hand[1] = fb_virt;
+                    hand[2] = fb.pitch;
+                    hand[3] = fb.width;
+                    hand[4] = fb.height;
+                    hand[5] = if boot::framebuffer_revision() >= 2 {
+                        fb.upright_rotation
+                    } else {
+                        0
+                    };
+                    hand[6] = fb.red_mask_size as u64 | ((fb.red_mask_shift as u64) << 8);
+                    hand[7] = fb.green_mask_size as u64 | ((fb.green_mask_shift as u64) << 8);
+                    hand[8] = fb.blue_mask_size as u64 | ((fb.blue_mask_shift as u64) << 8);
+                }
+            }
+        }
+    }
+    hand[0] = 0x3154_4647; // "GFT1"
+    unsafe {
+        let base = (hand_phys + vm::hhdm()) as *mut u64;
+        for (i, word) in hand.iter().enumerate() {
+            core::ptr::write_volatile(base.add(i), *word);
+        }
+    }
+    if fb_virt == 0 {
+        console::serial(b"graft: no screen handed over\n");
+    } else {
+        console::serial(b"graft: the screen is handed over\n");
     }
     let entry = match vm::load_elf(GRAFT) {
         Some(entry) => entry,
@@ -1238,20 +1299,92 @@ fn graft_step() {
                     graft_lies();
                 }
                 console::write(b"graft: the second window is buried, one walks\n");
-                ask(board, 13, &Message::Clunk { fid: 2 });
+                // the picture part of the seance begins: two more windows
+                // rise for the frames, and the console falls silent — the
+                // screen belongs to the painter now, the log keeps talking
+                console::mute(true);
+                ask(board, 13, &Message::Write {
+                    fid: 2,
+                    offset: 0,
+                    data: Vec::from(&b"new -r 520 320 840 480\n"[..]),
+                });
                 GRAFT_STEP.store(13, Ordering::Relaxed);
             }
             _ => graft_lies(),
         },
         13 => match reply {
+            Message::WriteReply { count: 23 } => {
+                console::write(b"graft: a third window rises beside the first\n");
+                ask(board, 14, &Message::Write {
+                    fid: 2,
+                    offset: 0,
+                    data: Vec::from(&b"new -r 180 380 480 600\n"[..]),
+                });
+                GRAFT_STEP.store(14, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        14 => match reply {
+            Message::WriteReply { .. } => {
+                console::write(b"graft: a fourth follows, the light goes with it\n");
+                ask(board, 15, &Message::Read { fid: 2, offset: 0, count: 400 });
+                GRAFT_STEP.store(15, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        15 => match reply {
+            Message::ReadReply { data } => {
+                if !three_windows_stand(&data) {
+                    graft_lies();
+                }
+                console::write(b"graft: three windows stand, the fourth holds the light\n");
+                ask(board, 16, &Message::Clunk { fid: 2 });
+                GRAFT_STEP.store(16, Ordering::Relaxed);
+            }
+            _ => graft_lies(),
+        },
+        16 => match reply {
             Message::Clunk { .. } => {
                 console::write(b"graft: the seance closes, the tree stands\n");
-                GRAFT_STEP.store(14, Ordering::Relaxed);
+                GRAFT_STEP.store(17, Ordering::Relaxed);
             }
             _ => graft_lies(),
         },
         _ => {}
     }
+}
+
+// three_windows_stand(): the final list must name exactly the survivors —
+// ids 1, 3 and 4 — with the newest wearing the light.
+fn three_windows_stand(data: &[u8]) -> bool {
+    let lines: Vec<&[u8]> = data.split(|c| *c == b'\n').filter(|l| !l.is_empty()).collect();
+    if lines.len() != 3 {
+        return false;
+    }
+    let cols: Vec<Vec<u32>> = lines.iter().map(|l| col_nums(l)).collect();
+    let ids: Vec<u32> = cols.iter().filter_map(|c| c.first().copied()).collect();
+    if ids != vec![1, 3, 4] {
+        return false;
+    }
+    let current = cols.iter().position(|c| c.get(3) == Some(&1));
+    current == Some(2)
+}
+
+fn col_nums(line: &[u8]) -> Vec<u32> {
+    let mut out = Vec::new();
+    for token in line.split(|c| *c == b' ') {
+        if token.is_empty() {
+            continue;
+        }
+        if token.iter().all(|c| c.is_ascii_digit()) {
+            let mut v: u32 = 0;
+            for c in token {
+                v = v * 10 + (c - b'0') as u32;
+            }
+            out.push(v);
+        }
+    }
+    out
 }
 
 fn graft_lies() -> ! {

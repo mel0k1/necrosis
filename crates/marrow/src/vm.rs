@@ -26,6 +26,13 @@ pub const NET_ADDR: u64 = 0x3420_0000;
 pub const NET_PAGES: u64 = 24;
 pub const OSSUARY_ADDR: u64 = 0x3200_0000;
 pub const OSSUARY_PAGES: u64 = 16;
+// The graft's ground: one page of handover — magic, framebuffer ground,
+// geometry, channel masks — and, a megabyte above, the framebuffer itself
+// mapped user-writable so the window painter in ring 3 can reach it.
+pub const GRAFT_HAND_ADDR: u64 = 0x3A00_0000;
+pub const GRAFT_HAND_PAGES: u64 = 1;
+pub const GRAFT_FB_ADDR: u64 = 0x3B00_0000;
+pub const GRAFT_FB_MAX_PAGES: u64 = 1280;
 pub const STACK_TOP: u64 = 0x7000_0000;
 pub const STACK2_TOP: u64 = 0x6000_0000;
 pub const STACK3_TOP: u64 = 0x5000_0000;

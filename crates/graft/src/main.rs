@@ -13,11 +13,15 @@ use core::panic::PanicInfo;
 use seance::transport::{Board, MAX_MSG};
 use seance::{decode_request_tagged, encode_tagged, Message, VERSION_9P};
 
+mod font;
+
 // Graft holds the window model of a dead system. The vendored sources one
 // floor down — vendor/rio/wctl.c and fsys.c — are the law this organ
 // obeys: windows are files, wctl speaks the rio verbs, and every window
-// keeps a cons of its own. The screen has not reached ring 3 yet, so the
-// rectangles here are honest arithmetic without pixels.
+// keeps a cons of its own. The rectangles here are honest arithmetic AND
+// pixels: the handover page carries the framebuffer's ground, and paint()
+// lays every window onto it the way rio lays its own — border, title,
+// paper — straight from ring 3.
 const SCREEN_W: i32 = 1280;
 const SCREEN_H: i32 = 800;
 const BORDER: i32 = 4;
@@ -28,6 +32,14 @@ const CONS_CAP: usize = 112;
 const WIN_NONE: usize = usize::MAX;
 
 const BOARD_ADDR: u64 = 0x3900_0000;
+const HAND_ADDR: usize = 0x3A00_0000;
+const GLYPH: u64 = 8;
+const SCALE: u64 = 2;
+const COAL: (u8, u8, u8) = (11, 11, 16);
+const PAPER: (u8, u8, u8) = (232, 230, 224);
+const INK: (u8, u8, u8) = (24, 22, 20);
+const STEEL: (u8, u8, u8) = (172, 170, 164);
+const STEEL_DIM: (u8, u8, u8) = (116, 114, 108);
 
 struct Heap;
 
@@ -654,7 +666,12 @@ fn write(fid: u32, _offset: u64, data: &[u8]) -> Message {
     let (kind, win) = recall(fid);
     match kind {
         FILE_WCTL => match wctl_write(data, fid) {
-            Ok(n) => Message::WriteReply { count: n as u32 },
+            Ok(n) => {
+                // every accepted wctl verb changes what stands on the
+                // screen: rio repaints, and so does graft
+                paint();
+                Message::WriteReply { count: n as u32 }
+            }
             Err(text) => Message::Error {
                 text: String::from(text),
             },
@@ -669,6 +686,199 @@ fn write(fid: u32, _offset: u64, data: &[u8]) -> Message {
     }
 }
 
+// The framebuffer's ground, read from the handover page marrow laid
+// before the summon. All-u64 fields, offsets fixed: magic, fb address,
+// pitch, width, height, rotation, then the three channel masks packed
+// size<<8|shift. A zero fb means voices only.
+struct GraftScreen {
+    addr: *mut u8,
+    pitch: u64,
+    log_w: u64,
+    log_h: u64,
+    rotation: u64,
+    red: (u8, u8),
+    green: (u8, u8),
+    blue: (u8, u8),
+}
+
+static mut SCREEN: Option<GraftScreen> = None;
+
+fn wake_screen() {
+    unsafe {
+        let base = HAND_ADDR as *const u64;
+        let magic = core::ptr::read_volatile(base);
+        if magic != 0x3154_4647 {
+            return;
+        }
+        let fb = core::ptr::read_volatile(base.add(1));
+        if fb == 0 {
+            return;
+        }
+        let pitch = core::ptr::read_volatile(base.add(2));
+        let width = core::ptr::read_volatile(base.add(3));
+        let height = core::ptr::read_volatile(base.add(4));
+        let rotation = core::ptr::read_volatile(base.add(5));
+        let red = core::ptr::read_volatile(base.add(6));
+        let green = core::ptr::read_volatile(base.add(7));
+        let blue = core::ptr::read_volatile(base.add(8));
+        let (log_w, log_h) = match rotation {
+            1 | 3 => (height, width),
+            _ => (width, height),
+        };
+        SCREEN = Some(GraftScreen {
+            addr: fb as *mut u8,
+            pitch,
+            log_w,
+            log_h,
+            rotation,
+            red: (red as u8, (red >> 8) as u8),
+            green: (green as u8, (green >> 8) as u8),
+            blue: (blue as u8, (blue >> 8) as u8),
+        });
+    }
+}
+
+fn place(screen: &GraftScreen, lx: u64, ly: u64) -> (u64, u64) {
+    match screen.rotation {
+        1 => (screen.log_h - 1 - ly, lx),
+        2 => (screen.log_w - 1 - lx, screen.log_h - 1 - ly),
+        3 => (ly, screen.log_w - 1 - lx),
+        _ => (lx, ly),
+    }
+}
+
+fn channel(value: u8, mask: (u8, u8)) -> u32 {
+    let max = ((1u32 << mask.0) - 1) as u32;
+    (value as u32 * max / 255) << mask.1
+}
+
+fn poke(screen: &GraftScreen, lx: u64, ly: u64, color: (u8, u8, u8)) {
+    if lx >= screen.log_w || ly >= screen.log_h {
+        return;
+    }
+    let (x, y) = place(screen, lx, ly);
+    if x >= screen.log_w || y >= screen.log_h {
+        return;
+    }
+    let pixel = channel(color.0, screen.red)
+        | channel(color.1, screen.green)
+        | channel(color.2, screen.blue);
+    let offset = (y * screen.pitch + x * 4) as usize;
+    unsafe {
+        (screen.addr.add(offset) as *mut u32).write_volatile(pixel);
+    }
+}
+
+// glyph(): the TempleOS font, public domain, one u64 per glyph, scale 2 —
+// the same ink the kernel console writes with.
+fn glyph(screen: &GraftScreen, ch: u8, px: u64, py: u64, color: (u8, u8, u8)) {
+    let rows = font::rows(ch);
+    let mut gy = 0;
+    while gy < 8 {
+        let bits = rows[gy as usize];
+        let mut gx = 0;
+        while gx < 8 {
+            if bits & (1 << gx) != 0 {
+                let mut dy = 0;
+                while dy < SCALE {
+                    let mut dx = 0;
+                    while dx < SCALE {
+                        poke(screen, px + gx * SCALE + dx, py + gy * SCALE + dy, color);
+                        dx += 1;
+                    }
+                    dy += 1;
+                }
+            }
+            gx += 1;
+        }
+        gy += 1;
+    }
+}
+
+fn label(screen: &GraftScreen, text: &[u8], px: u64, py: u64, color: (u8, u8, u8)) {
+    let mut at = 0;
+    for &ch in text {
+        glyph(screen, ch, px + at, py, color);
+        at += GLYPH * SCALE;
+    }
+}
+
+fn hline(screen: &GraftScreen, x0: u64, x1: u64, y: u64, color: (u8, u8, u8)) {
+    let mut x = x0;
+    while x < x1 {
+        poke(screen, x, y, color);
+        x += 1;
+    }
+}
+
+fn vline(screen: &GraftScreen, x: u64, y0: u64, y1: u64, color: (u8, u8, u8)) {
+    let mut y = y0;
+    while y < y1 {
+        poke(screen, x, y, color);
+        y += 1;
+    }
+}
+
+// paint(): the rio way — the painter owns the screen. Every repaint
+// washes the ground and lays every window the table holds, border ink,
+// title steel, paper inside, the label the rio way; the current one
+// wears the brighter bar. A window that died leaves no ghost.
+fn paint() {
+    let screen = unsafe {
+        match (*core::ptr::addr_of!(SCREEN)).as_ref() {
+            Some(screen) => screen,
+            None => return,
+        }
+    };
+    let mut ly = 0;
+    while ly < screen.log_h {
+        let mut lx = 0;
+        while lx < screen.log_w {
+            poke(screen, lx, ly, COAL);
+            lx += 1;
+        }
+        ly += 1;
+    }
+    for w in wins().iter() {
+        if w.hidden {
+            continue;
+        }
+        let (minx, miny, maxx, maxy) = (w.minx, w.miny, w.maxx, w.maxy);
+        let bar = if w.current { STEEL } else { STEEL_DIM };
+        let mut y = miny;
+        while y < maxy {
+            let mut x = minx;
+            while x < maxx {
+                let in_border = x < minx + BORDER
+                    || x >= maxx - BORDER
+                    || y < miny + BORDER
+                    || y >= maxy - BORDER;
+                let in_title = y < miny + BORDER + FONT_H;
+                let color = if in_border {
+                    INK
+                } else if in_title {
+                    bar
+                } else {
+                    PAPER
+                };
+                poke(screen, x as u64, y as u64, color);
+                x += 1;
+            }
+            y += 1;
+        }
+        let top = (miny + BORDER) as u64;
+        hline(screen, (minx + BORDER) as u64, (maxx - BORDER) as u64, top, bar);
+        hline(
+            screen,
+            (minx + BORDER) as u64,
+            (maxx - BORDER) as u64,
+            top + FONT_H as u64 - 1,
+            bar,
+        );
+        label(screen, b"rc", (minx + BORDER + 8) as u64, top, INK);
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn _graft_entry(board_addr: usize) -> ! {
     unsafe {
@@ -679,6 +889,7 @@ pub extern "C" fn _graft_entry(board_addr: usize) -> ! {
             options(nostack, preserves_flags)
         );
     }
+    wake_screen();
     let board = unsafe { &*(board_addr as *const Board) };
     loop {
         let frame = match board.peek(&board.req) {

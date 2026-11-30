@@ -26,6 +26,16 @@ struct Screen {
 }
 
 static mut SCREEN: Option<Screen> = None;
+static mut MUTED: bool = false;
+
+// mute(): the seance is over and the windows stand on the screen; words
+// written now would cross the frames. The COM1 record keeps going — the
+// mute is for the eyes, not for the log.
+pub fn mute(on: bool) {
+    unsafe {
+        *core::ptr::addr_of_mut!(MUTED).as_mut().unwrap() = on;
+    }
+}
 
 fn build_screen(framebuffer: &Framebuffer, response_revision: u64) -> Screen {
     let rotation = if response_revision >= 2 {
@@ -145,6 +155,11 @@ pub fn serial_num(mut value: u64) {
 }
 
 fn screen(b: u8) {
+    unsafe {
+        if *core::ptr::addr_of!(MUTED).as_ref().unwrap() {
+            return;
+        }
+    }
     let screen = unsafe {
         match (*core::ptr::addr_of_mut!(SCREEN)).as_mut() {
             Some(screen) => screen,
