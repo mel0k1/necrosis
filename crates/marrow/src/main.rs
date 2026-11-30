@@ -1079,9 +1079,13 @@ fn summon_graft() {
 // tree, the kernel drives it: new windows, a read of the list, the
 // current light moved, a window hidden and buried. Every answer is
 // checked against what the rio book says must stand. The talk starts
-// only after the wire has finished its own piece — one bell at a time.
+// only after the wire has finished its own piece — the graft sleeps
+// until that bell, because a corpse that spins in place steals
+// rotations from the session that must finish before the phantom wakes.
 fn graft_step() {
+    let slot = sched::current();
     if !GRAFT_GO.load(Ordering::Acquire) {
+        sched::sleep(slot);
         return;
     }
     let board = match board7_ref() {

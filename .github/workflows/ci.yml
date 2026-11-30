@@ -32,11 +32,13 @@ jobs:
           cargo build -p sexton --release --target x86_64-unknown-none
           cargo build -p phantom --release --target x86_64-unknown-none
           cargo build -p ossuary --release --target x86_64-unknown-none
+          cargo build -p graft --release --target x86_64-unknown-none
           mkdir -p build
           cp target/x86_64-unknown-none/release/sexton build/sexton.elf
           cp target/x86_64-unknown-none/release/phantom build/phantom.elf
           cp target/x86_64-unknown-none/release/ossuary build/ossuary.elf
-          SEXTON_BIN=build/sexton.elf PHANTOM_BIN=build/phantom.elf OSSUARY_BIN=build/ossuary.elf cargo build -p marrow --release --target x86_64-unknown-none
+          cp target/x86_64-unknown-none/release/graft build/graft.elf
+          SEXTON_BIN=build/sexton.elf PHANTOM_BIN=build/phantom.elf OSSUARY_BIN=build/ossuary.elf GRAFT_BIN=build/graft.elf cargo build -p marrow --release --target x86_64-unknown-none
       - name: the kernel must be a 64-bit elf
         run: |
           python3 - <<'PY'
