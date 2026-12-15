@@ -2043,7 +2043,15 @@ pub extern "C" fn page_fault_gate(frame: *mut cpu::SwitchFrame) -> u64 {
     let idx = match vm::swap_lookup(space, page) {
         Some(idx) => idx,
         None => {
-            console::serial(b"vm: no ground under the corpse\n");
+            console::serial(b"vm: no ground under the corpse cr2 ");
+            console::serial_num(cr2);
+            console::serial(b" slot ");
+            console::serial_num(slot as u64);
+            console::serial(b" role ");
+            console::serial_num(sched::role_of(slot));
+            console::serial(b" rip ");
+            console::serial_num(unsafe { (*frame).rip });
+            console::serial(b"\n");
             boot::halt();
         }
     };
