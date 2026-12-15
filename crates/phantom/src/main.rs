@@ -13,7 +13,9 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 
 use seance::transport::Board;
-use seance::{decode_request_tagged, encode_tagged, Message, VERSION_9P};
+use seance::{
+    decode_request_tagged, encode_tagged, Dir, Message, Qid, VERSION_9P,
+};
 
 struct Heap;
 
@@ -332,24 +334,57 @@ fn ring(ascii: u8, buf: &mut [u8; 12]) -> usize {
 
 const FILE_NONE: u8 = 0;
 const FILE_SEPULCHER: u8 = 1;
-static mut FIDS: [u8; 16] = [FILE_NONE; 16];
+const FID_CAP: usize = 64;
+static mut FID_KEY: [u32; FID_CAP] = [0; FID_CAP];
+static mut FID_FILE: [u8; FID_CAP] = [FILE_NONE; FID_CAP];
+const IOUNIT: u32 = (seance::transport::SPAN_MSG - 32) as u32;
 
-fn remember(fid: u32, file: u8) {
+fn remember(fid: u32, file: u8) -> bool {
     unsafe {
-        let fids = core::ptr::addr_of_mut!(FIDS).as_mut().unwrap();
-        fids[(fid % 16) as usize] = file;
+        let keys = core::ptr::addr_of_mut!(FID_KEY).as_mut().unwrap();
+        let files = core::ptr::addr_of_mut!(FID_FILE).as_mut().unwrap();
+        let mut free = FID_CAP;
+        for i in 0..FID_CAP {
+            if keys[i] == fid && files[i] != FILE_NONE {
+                files[i] = file;
+                return true;
+            }
+            if files[i] == FILE_NONE && free == FID_CAP {
+                free = i;
+            }
+        }
+        if free == FID_CAP {
+            return false;
+        }
+        keys[free] = fid;
+        files[free] = file;
+        true
     }
 }
 
 fn recall(fid: u32) -> u8 {
     unsafe {
-        let fids = core::ptr::addr_of_mut!(FIDS).as_mut().unwrap();
-        fids[(fid % 16) as usize]
+        let keys = core::ptr::addr_of_mut!(FID_KEY).as_mut().unwrap();
+        let files = core::ptr::addr_of_mut!(FID_FILE).as_mut().unwrap();
+        for i in 0..FID_CAP {
+            if keys[i] == fid && files[i] != FILE_NONE {
+                return files[i];
+            }
+        }
+        FILE_NONE
     }
 }
 
 fn forget(fid: u32) {
-    remember(fid, FILE_NONE);
+    unsafe {
+        let keys = core::ptr::addr_of_mut!(FID_KEY).as_mut().unwrap();
+        let files = core::ptr::addr_of_mut!(FID_FILE).as_mut().unwrap();
+        for i in 0..FID_CAP {
+            if keys[i] == fid && files[i] != FILE_NONE {
+                files[i] = FILE_NONE;
+            }
+        }
+    }
 }
 
 // serve(): the sepulcher file. The whole disk is one file: an offset in
@@ -363,21 +398,31 @@ fn serve(disk: &mut Disk, msg: &Message) -> Message {
             version: String::from(VERSION_9P),
         },
         Message::Attach { fid, .. } => {
-            remember(*fid, FILE_SEPULCHER);
-            Message::Attach {
-                fid: *fid,
-                afid: 0,
-                uname: String::from("phantom"),
-                aname: String::from("sepulcher"),
+            if remember(*fid, FILE_SEPULCHER) {
+                Message::Attach {
+                    fid: *fid,
+                    afid: 0,
+                    uname: String::from("phantom"),
+                    aname: String::from("sepulcher"),
+                }
+            } else {
+                Message::Error {
+                    text: String::from("the ledger is full"),
+                }
             }
         }
         Message::Walk { fid, newfid, path } => match path.first().map(|s| s.as_str()) {
             Some("sepulcher") if path.len() == 1 => {
-                remember(*newfid, FILE_SEPULCHER);
-                Message::Walk {
-                    fid: *fid,
-                    newfid: *newfid,
-                    path: vec![],
+                if remember(*newfid, FILE_SEPULCHER) {
+                    Message::Walk {
+                        fid: *fid,
+                        newfid: *newfid,
+                        path: vec![],
+                    }
+                } else {
+                    Message::Error {
+                        text: String::from("the ledger is full"),
+                    }
                 }
             }
             _ => Message::Error {
@@ -451,6 +496,54 @@ fn serve(disk: &mut Disk, msg: &Message) -> Message {
             forget(*fid);
             Message::Clunk { fid: *fid }
         }
+        Message::Open { fid, .. } => {
+            if recall(*fid) != FILE_SEPULCHER {
+                Message::Error {
+                    text: String::from("no such grave"),
+                }
+            } else {
+                Message::OpenReply {
+                    qid: Qid {
+                        typ: 0,
+                        vers: 0,
+                        path: FILE_SEPULCHER as u64,
+                    },
+                    iounit: IOUNIT,
+                }
+            }
+        }
+        Message::Stat { fid } => {
+            if recall(*fid) != FILE_SEPULCHER {
+                Message::Error {
+                    text: String::from("no such grave"),
+                }
+            } else {
+                Message::StatReply {
+                    stat: Dir {
+                        qid: Qid {
+                            typ: 0,
+                            vers: 0,
+                            path: FILE_SEPULCHER as u64,
+                        },
+                        mode: 0o600,
+                        atime: 0,
+                        mtime: 0,
+                        length: disk.sectors as u64 * SECTOR as u64,
+                        name: String::from("sepulcher"),
+                        uid: String::from("necromancer"),
+                        gid: String::from("graveyard"),
+                        muid: String::from("necromancer"),
+                    },
+                }
+            }
+        }
+        Message::Create { .. } => Message::Error {
+            text: String::from("the platter takes no new graves"),
+        },
+        Message::Wstat { .. } => Message::Error {
+            text: String::from("the sepulcher keeps its own dates"),
+        },
+        Message::Flush { .. } => Message::FlushReply,
         _ => Message::Error {
             text: String::from("the sepulcher does not speak that"),
         },
