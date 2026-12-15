@@ -628,6 +628,20 @@ pub fn swap_take(idx: usize) {
     }
 }
 
+// swap_set_score(): the burying writes each chunk's score into the
+// ledger as it lands, so a corpse that misses its page mid-bury finds
+// the entry already standing, patient until the wire is free.
+pub fn swap_set_score(idx: usize, chunk: usize, score: &[u8; 20]) -> bool {
+    unsafe {
+        let swap = core::ptr::addr_of_mut!(SWAP).as_mut().unwrap();
+        if idx >= SWAP_N || chunk >= SWAP_CHUNKS || !swap[idx].used {
+            return false;
+        }
+        swap[idx].scores[chunk] = *score;
+        true
+    }
+}
+
 pub fn swap_amnesia() {
     unsafe {
         let swap = core::ptr::addr_of_mut!(SWAP).as_mut().unwrap();

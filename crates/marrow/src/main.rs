@@ -59,6 +59,7 @@ static mut SWAP_VADDR: u64 = 0;
 static mut SWAP_FLAGS: u64 = 0;
 static mut SWAP_FRAME: u64 = 0;
 static mut SWAP_SLOT: usize = 0;
+static mut SWAP_ENTRY: usize = 0;
 const SWAP_Q_N: usize = 8;
 static mut SWAP_Q: [(usize, u64, u64, usize); SWAP_Q_N] = [(0, 0, 0, 0); SWAP_Q_N];
 static mut SWAP_Q_HEAD: usize = 0;
@@ -1813,11 +1814,10 @@ fn sep_step() {
                 sep_refused(&reply);
             }
             let chunk = (step - 20) as usize;
-            unsafe {
-                core::ptr::addr_of_mut!(SWAP_SCORES)
-                    .as_mut()
-                    .unwrap()[chunk]
-                    .copy_from_slice(&reply.score);
+            let entry = unsafe { *core::ptr::addr_of!(SWAP_ENTRY).as_ref().unwrap() };
+            if !vm::swap_set_score(entry, chunk, &reply.score) {
+                console::serial(b"swap: the ledger lost the burying\n");
+                boot::halt();
             }
             if step < 27 {
                 let at = (chunk + 1) * 512;
@@ -1831,17 +1831,6 @@ fn sep_step() {
                 SEP.store(step + 1, Ordering::Relaxed);
                 sched::wakeup(2);
                 return;
-            }
-            let scores = unsafe { *core::ptr::addr_of!(SWAP_SCORES).as_ref().unwrap() };
-            let space = unsafe { *core::ptr::addr_of!(SWAP_SPACE).as_ref().unwrap() };
-            let vaddr = unsafe { *core::ptr::addr_of!(SWAP_VADDR).as_ref().unwrap() };
-            let flags = unsafe { *core::ptr::addr_of!(SWAP_FLAGS).as_ref().unwrap() };
-            match vm::swap_remember(space, vaddr, flags, &scores) {
-                Some(_) => {}
-                None => {
-                    console::serial(b"swap: the ledger is full, the page is lost\n");
-                    boot::halt();
-                }
             }
             let frame = unsafe { *core::ptr::addr_of!(SWAP_FRAME).as_ref().unwrap() };
             vm::free_frame(frame);
@@ -1899,6 +1888,11 @@ fn sep_step() {
             sched::wakeup(slot);
             let stage = unsafe { *core::ptr::addr_of!(SWAP_STAGE).as_ref().unwrap() };
             let page_score = seance::venti::sha1(&stage);
+            let space = unsafe { *core::ptr::addr_of!(SWAP_SPACE).as_ref().unwrap() };
+            let vaddr = unsafe { *core::ptr::addr_of!(SWAP_VADDR).as_ref().unwrap() };
+            if let Some(idx) = vm::swap_lookup(space, vaddr) {
+                vm::swap_take(idx);
+            }
             console::write(b"swap: the page came back ");
             write_score_hex(&page_score);
             console::write(b"\n");
@@ -1916,8 +1910,9 @@ fn sep_refused(reply: &seance::venti::VentiFrame) {
 }
 
 // swap_command(): the 's' key. One page of the phantom's rest goes dark
-// first, then rides the vault wire in eight pieces; the frame comes
-// back to the holes the moment the last score lands.
+// first, the ledger entry stands at once (a miss mid-bury must find it),
+// and the page rides the vault wire in eight pieces; the frame comes
+// back to the holes when the last score lands.
 fn swap_command() {
     let pte = vm::dump_pte(vm::PHANTOM_STACK_PAGE);
     if pte >= 0xDEAD_0000_0000_0000 || pte & 1 == 0 {
@@ -1936,6 +1931,19 @@ fn swap_command() {
         *core::ptr::addr_of_mut!(SWAP_VADDR).as_mut().unwrap() = vm::PHANTOM_STACK_PAGE;
         *core::ptr::addr_of_mut!(SWAP_FLAGS).as_mut().unwrap() = flags;
         *core::ptr::addr_of_mut!(SWAP_FRAME).as_mut().unwrap() = frame;
+    }
+    let empty = [[0u8; 20]; 8];
+    let space = unsafe { *core::ptr::addr_of!(SWAP_SPACE).as_ref().unwrap() };
+    let vaddr = unsafe { *core::ptr::addr_of!(SWAP_VADDR).as_ref().unwrap() };
+    let idx = match vm::swap_remember(space, vaddr, flags, &empty) {
+        Some(idx) => idx,
+        None => {
+            console::serial(b"swap: the ledger is full, the page stays home\n");
+            boot::halt();
+        }
+    };
+    unsafe {
+        *core::ptr::addr_of_mut!(SWAP_ENTRY).as_mut().unwrap() = idx;
     }
     let stage = unsafe { core::ptr::addr_of!(SWAP_STAGE).as_ref().unwrap() };
     sep_ask(seance::venti::VR_WRITE, &[0; 20], &stage[0..512]);
