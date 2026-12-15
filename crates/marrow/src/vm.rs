@@ -558,7 +558,7 @@ pub fn clear_leaf(space: u64, vaddr: u64) {
 // life: a death wipes it, and pages still out in the vault stay there
 // until the vault itself forgets them.
 pub const SWAP_N: usize = 16;
-const SWAP_CHUNKS: usize = 8;
+const SWAP_CHUNKS: usize = 3;
 // The necromancer's swap command names its victim: one page of the
 // phantom's rest, the top of its eight — touched on the corpse's very
 // next breath, so the round trip is never left hanging.

@@ -52,7 +52,7 @@ static mut SEP_SCORE_B: [u8; 20] = [0; 20];
 // The swapper's yard: the page in flight, its chunks' scores, and the
 // pit where faulted corpses wait for their ground to come home.
 static mut SWAP_STAGE: [u8; 4096] = [0; 4096];
-static mut SWAP_SCORES: [[u8; 20]; 8] = [[0; 20]; 8];
+static mut SWAP_SCORES: [[u8; 20]; 3] = [[0; 20]; 3];
 static mut SWAP_PAGE_SCORE: [u8; 20] = [0; 20];
 static mut SWAP_SPACE: u64 = 0;
 static mut SWAP_VADDR: u64 = 0;
@@ -853,6 +853,11 @@ fn ossuary_step() {
         .unwrap_or(false)
     {
         sched::wakeup(1);
+    }
+    // A swap round owns the vault wire while it flies: the keeper must
+    // not eat the swapper's chunk replies as vault history.
+    if SEP.load(Ordering::Acquire) != 0 {
+        return;
     }
     let mut bytes = Vec::new();
     if !board.read(&board.rsp, &mut bytes) {
@@ -1720,7 +1725,11 @@ fn sep_step() {
     if step == 0 {
         return;
     }
-    let board = match board5_ref() {
+    let board = match step {
+        20..=32 => board6_ref(),
+        _ => board5_ref(),
+    };
+    let board = match board {
         Some(board) => board,
         None => return,
     };
@@ -1830,7 +1839,7 @@ fn sep_step() {
             console::write(b"sepulcher: the dead rose, 2 bodies byte-equal\n");
             SEP.store(0, Ordering::Relaxed);
         }
-        20..=27 => {
+        20..=22 => {
             if refused {
                 sep_refused(&reply);
             }
@@ -1840,15 +1849,38 @@ fn sep_step() {
                 console::serial(b"swap: the ledger lost the burying\n");
                 boot::halt();
             }
-            if step < 27 {
-                let at = (chunk + 1) * 512;
+            if step < 22 {
+                let at = match chunk {
+                    0 => 1366,
+                    _ => 2732,
+                };
+                let take = match chunk {
+                    0 => 1366,
+                    _ => 1364,
+                };
                 let body = unsafe {
                     core::slice::from_raw_parts(
                         core::ptr::addr_of!(SWAP_STAGE).as_ref().unwrap().as_ptr().add(at),
-                        512,
+                        take,
                     )
                 };
-                sep_ask(seance::venti::VR_WRITE, &[0; 20], body);
+                let vault = match board6_ref() {
+                    Some(vault) => vault,
+                    None => {
+                        console::serial(b"swap: the vault wire is gone\n");
+                        boot::halt();
+                    }
+                };
+                let ask = seance::venti::encode_venti(
+                    seance::venti::VR_WRITE,
+                    seance::venti::VT_DATA,
+                    &[0; 20],
+                    body,
+                );
+                if !vault.post(&vault.req, &ask) {
+                    console::serial(b"swap: a chunk would not land\n");
+                    boot::halt();
+                }
                 SEP.store(step + 1, Ordering::Relaxed);
                 sched::wakeup(2);
                 return;
@@ -1862,26 +1894,47 @@ fn sep_step() {
             console::write(b"\n");
             SEP.store(0, Ordering::Relaxed);
         }
-        30..=37 => {
+        30..=32 => {
             if refused {
                 sep_refused(&reply);
             }
             let chunk = (step - 30) as usize;
-            if reply.data.len() > 512 {
-                console::serial(b"swap: a chunk came back too fat\n");
+            let take = match chunk {
+                2 => 1364,
+                _ => 1366,
+            };
+            if reply.data.len() != take {
+                console::serial(b"swap: a chunk came back the wrong size\n");
                 boot::halt();
             }
             unsafe {
                 let stage = core::ptr::addr_of_mut!(SWAP_STAGE).as_mut().unwrap();
-                stage[chunk * 512..chunk * 512 + reply.data.len()].copy_from_slice(&reply.data);
-                if reply.data.len() < 512 && step != 37 {
-                    console::serial(b"swap: a chunk came back short\n");
+                let at = match chunk {
+                    0 => 0,
+                    1 => 1366,
+                    _ => 2732,
+                };
+                stage[at..at + take].copy_from_slice(&reply.data);
+            }
+            if step < 32 {
+                let scores = unsafe { *core::ptr::addr_of!(SWAP_SCORES).as_ref().unwrap() };
+                let vault = match board6_ref() {
+                    Some(vault) => vault,
+                    None => {
+                        console::serial(b"swap: the vault wire is gone\n");
+                        boot::halt();
+                    }
+                };
+                let ask = seance::venti::encode_venti(
+                    seance::venti::VR_READ,
+                    seance::venti::VT_DATA,
+                    &scores[chunk + 1],
+                    &[],
+                );
+                if !vault.post(&vault.req, &ask) {
+                    console::serial(b"swap: an exhume would not land\n");
                     boot::halt();
                 }
-            }
-            if step < 37 {
-                let scores = unsafe { *core::ptr::addr_of!(SWAP_SCORES).as_ref().unwrap() };
-                sep_ask(seance::venti::VR_READ, &scores[chunk + 1], &[]);
                 SEP.store(step + 1, Ordering::Relaxed);
                 sched::wakeup(2);
                 return;
@@ -1953,7 +2006,7 @@ fn swap_command() {
         *core::ptr::addr_of_mut!(SWAP_FLAGS).as_mut().unwrap() = flags;
         *core::ptr::addr_of_mut!(SWAP_FRAME).as_mut().unwrap() = frame;
     }
-    let empty = [[0u8; 20]; 8];
+    let empty = [[0u8; 20]; 3];
     let space = unsafe { *core::ptr::addr_of!(SWAP_SPACE).as_ref().unwrap() };
     let vaddr = unsafe { *core::ptr::addr_of!(SWAP_VADDR).as_ref().unwrap() };
     let idx = match vm::swap_remember(space, vaddr, flags, &empty) {
@@ -1967,7 +2020,18 @@ fn swap_command() {
         *core::ptr::addr_of_mut!(SWAP_ENTRY).as_mut().unwrap() = idx;
     }
     let stage = unsafe { core::ptr::addr_of!(SWAP_STAGE).as_ref().unwrap() };
-    sep_ask(seance::venti::VR_WRITE, &[0; 20], &stage[0..512]);
+    let vault = match board6_ref() {
+        Some(vault) => vault,
+        None => {
+            console::serial(b"swap: the vault wire is gone\n");
+            boot::halt();
+        }
+    };
+    let ask = seance::venti::encode_venti(seance::venti::VR_WRITE, seance::venti::VT_DATA, &[0; 20], &stage[0..1366]);
+    if !vault.post(&vault.req, &ask) {
+        console::serial(b"swap: the first chunk would not land\n");
+        boot::halt();
+    }
     SEP.store(20, Ordering::Relaxed);
     sched::wakeup(2);
 }
@@ -2002,7 +2066,18 @@ fn swap_step() {
         *core::ptr::addr_of_mut!(SWAP_SLOT).as_mut().unwrap() = slot;
         *core::ptr::addr_of_mut!(SWAP_Q_TAIL).as_mut().unwrap() = tail + 1;
     }
-    sep_ask(seance::venti::VR_READ, &scores[0], &[]);
+    let vault = match board6_ref() {
+        Some(vault) => vault,
+        None => {
+            console::serial(b"swap: the vault wire is gone\n");
+            boot::halt();
+        }
+    };
+    let ask = seance::venti::encode_venti(seance::venti::VR_READ, seance::venti::VT_DATA, &scores[0], &[]);
+    if !vault.post(&vault.req, &ask) {
+        console::serial(b"swap: the first exhume would not land\n");
+        boot::halt();
+    }
     SEP.store(30, Ordering::Relaxed);
     sched::wakeup(2);
 }
