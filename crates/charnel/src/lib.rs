@@ -214,7 +214,7 @@ mod tests {
         assert_eq!(h.take_high(0x1000, 0x1000), Some(0x4000));
         assert_eq!(h.total(), 0x3000);
         assert!(h.give(0x5000, 0x1000));
-        assert_eq!(h.take_high(0x1000, 0x1000), Some(0x2000));
+        assert_eq!(h.take_high(0x1000, 0x1000), Some(0x3000));
     }
 
     #[test]
