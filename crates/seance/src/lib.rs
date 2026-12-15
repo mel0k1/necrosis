@@ -15,8 +15,9 @@ const T_VERSION: u8 = 100;
 const T_ATTACH: u8 = 104;
 const T_WALK: u8 = 110;
 const T_READ: u8 = 116;
-const R_WRITE: u8 = 117;
+const R_READ: u8 = 117;
 const T_WRITE: u8 = 118;
+const R_WRITE: u8 = 119;
 const T_CLUNK: u8 = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +101,7 @@ pub fn encode(msg: &Message) -> Vec<u8> {
             put_u32(&mut out, *count);
         }
         Message::ReadReply { data } => {
-            put_u8(&mut out, T_READ);
+            put_u8(&mut out, R_READ);
             put_u32(&mut out, data.len() as u32);
             out.extend_from_slice(data);
         }
@@ -230,24 +231,31 @@ fn parse(kind: u8, r: &mut Reader, mode: Mode) -> Option<Message> {
                 offset: r.u64()?,
                 count: r.u32()?,
             },
+            Mode::Reply => return None,
+        },
+        R_READ => match mode {
             Mode::Reply => {
                 let n = r.u32()?;
                 Message::ReadReply {
                     data: r.bytes(n as usize)?.to_vec(),
                 }
             }
+            Mode::Request => return None,
         },
-        T_WRITE => {
-            let fid = r.u32()?;
-            let offset = r.u64()?;
-            let len = r.u32()? as usize;
-            let payload = r.bytes(len)?.to_vec();
-            Message::Write {
-                fid,
-                offset,
-                data: payload,
+        T_WRITE => match mode {
+            Mode::Request => {
+                let fid = r.u32()?;
+                let offset = r.u64()?;
+                let len = r.u32()? as usize;
+                let payload = r.bytes(len)?.to_vec();
+                Message::Write {
+                    fid,
+                    offset,
+                    data: payload,
+                }
             }
-        }
+            Mode::Reply => return None,
+        },
         R_WRITE => match mode {
             Mode::Reply => Message::WriteReply {
                 count: r.u32()?,
