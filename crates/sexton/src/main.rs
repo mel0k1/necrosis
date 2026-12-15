@@ -11,7 +11,7 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 
 use seance::transport::{Board, SPAN_MSG};
-use seance::{decode_request_tagged, encode_tagged, Message, VERSION_9P};
+use seance::{decode_request_tagged, encode_tagged, Dir, Message, Qid, VERSION_9P};
 
 const EPITAPH: &str = "necrosis requiem 1.3\nthe corpse breathes on its own\nmarrow speaks with the dead in 9P2000\nsexton keeps the graveyard\n";
 const DENIZENS: &str = "marrow the kernel\nseance the messenger\nsexton the gravekeeper\n";
@@ -35,7 +35,10 @@ struct Heap;
 const POOL_LEN: usize = 65536;
 static mut POOL: [u8; POOL_LEN] = [0; POOL_LEN];
 static mut POOL_AT: usize = 0;
-static mut FIDS: [u8; 16] = [FILE_NONE; 16];
+const FID_CAP: usize = 64;
+static mut FID_KEY: [u32; FID_CAP] = [0; FID_CAP];
+static mut FID_FILE: [u8; FID_CAP] = [FILE_NONE; FID_CAP];
+const IOUNIT: u32 = (SPAN_MSG - 32) as u32;
 
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -57,22 +60,93 @@ unsafe impl GlobalAlloc for Heap {
 #[global_allocator]
 static HEAP: Heap = Heap;
 
-fn remember(fid: u32, file: u8) {
+fn remember(fid: u32, file: u8) -> bool {
     unsafe {
-        let fids = core::ptr::addr_of_mut!(FIDS).as_mut().unwrap();
-        fids[(fid % 16) as usize] = file;
+        let keys = core::ptr::addr_of_mut!(FID_KEY).as_mut().unwrap();
+        let files = core::ptr::addr_of_mut!(FID_FILE).as_mut().unwrap();
+        let mut free = FID_CAP;
+        for i in 0..FID_CAP {
+            if keys[i] == fid && files[i] != FILE_NONE {
+                files[i] = file;
+                return true;
+            }
+            if files[i] == FILE_NONE && free == FID_CAP {
+                free = i;
+            }
+        }
+        if free == FID_CAP {
+            return false;
+        }
+        keys[free] = fid;
+        files[free] = file;
+        true
     }
 }
 
 fn recall(fid: u32) -> u8 {
     unsafe {
-        let fids = core::ptr::addr_of_mut!(FIDS).as_mut().unwrap();
-        fids[(fid % 16) as usize]
+        let keys = core::ptr::addr_of_mut!(FID_KEY).as_mut().unwrap();
+        let files = core::ptr::addr_of_mut!(FID_FILE).as_mut().unwrap();
+        for i in 0..FID_CAP {
+            if keys[i] == fid && files[i] != FILE_NONE {
+                return files[i];
+            }
+        }
+        FILE_NONE
     }
 }
 
 fn forget(fid: u32) {
-    remember(fid, FILE_NONE);
+    unsafe {
+        let keys = core::ptr::addr_of_mut!(FID_KEY).as_mut().unwrap();
+        let files = core::ptr::addr_of_mut!(FID_FILE).as_mut().unwrap();
+        for i in 0..FID_CAP {
+            if keys[i] == fid && files[i] != FILE_NONE {
+                files[i] = FILE_NONE;
+            }
+        }
+    }
+}
+
+fn file_qid(file: u8) -> Qid {
+    Qid {
+        typ: 0,
+        vers: 0,
+        path: file as u64,
+    }
+}
+
+fn file_dir(file: u8) -> Dir {
+    let (name, length) = match file {
+        FILE_EPITAPH => ("epitaph", EPITAPH.len() as u64),
+        FILE_DENIZENS => ("denizens", DENIZENS.len() as u64),
+        _ => ("procession", PROCESSION.len() as u64),
+    };
+    Dir {
+        qid: file_qid(file),
+        mode: 0o444,
+        atime: 0,
+        mtime: 0,
+        length,
+        name: String::from(name),
+        uid: String::from("necromancer"),
+        gid: String::from("graveyard"),
+        muid: String::from("necromancer"),
+    }
+}
+
+fn walk_to(fid: u32, newfid: u32, file: u8) -> Message {
+    if remember(newfid, file) {
+        Message::Walk {
+            fid,
+            newfid,
+            path: vec![],
+        }
+    } else {
+        Message::Error {
+            text: String::from("the ledger is full"),
+        }
+    }
 }
 
 fn serve(msg: &Message) -> Message {
@@ -88,30 +162,9 @@ fn serve(msg: &Message) -> Message {
             aname: String::from("graveyard"),
         },
         Message::Walk { fid, newfid, path } => match path.first().map(|s| s.as_str()) {
-            Some("epitaph") if path.len() == 1 => {
-                remember(*newfid, FILE_EPITAPH);
-                Message::Walk {
-                    fid: *fid,
-                    newfid: *newfid,
-                    path: vec![],
-                }
-            }
-            Some("denizens") if path.len() == 1 => {
-                remember(*newfid, FILE_DENIZENS);
-                Message::Walk {
-                    fid: *fid,
-                    newfid: *newfid,
-                    path: vec![],
-                }
-            }
-            Some("procession") if path.len() == 1 => {
-                remember(*newfid, FILE_PROCESSION);
-                Message::Walk {
-                    fid: *fid,
-                    newfid: *newfid,
-                    path: vec![],
-                }
-            }
+            Some("epitaph") if path.len() == 1 => walk_to(*fid, *newfid, FILE_EPITAPH),
+            Some("denizens") if path.len() == 1 => walk_to(*fid, *newfid, FILE_DENIZENS),
+            Some("procession") if path.len() == 1 => walk_to(*fid, *newfid, FILE_PROCESSION),
             _ => Message::Error {
                 text: String::from("no such grave"),
             },
@@ -142,6 +195,38 @@ fn serve(msg: &Message) -> Message {
             forget(*fid);
             Message::Clunk { fid: *fid }
         }
+        Message::Open { fid, .. } => {
+            let file = recall(*fid);
+            if file == FILE_NONE {
+                Message::Error {
+                    text: String::from("no such grave"),
+                }
+            } else {
+                Message::OpenReply {
+                    qid: file_qid(file),
+                    iounit: IOUNIT,
+                }
+            }
+        }
+        Message::Stat { fid } => {
+            let file = recall(*fid);
+            if file == FILE_NONE {
+                Message::Error {
+                    text: String::from("no such grave"),
+                }
+            } else {
+                Message::StatReply {
+                    stat: file_dir(file),
+                }
+            }
+        }
+        Message::Create { .. } => Message::Error {
+            text: String::from("the graveyard is closed to the living"),
+        },
+        Message::Wstat { .. } => Message::Error {
+            text: String::from("the graves keep their own dates"),
+        },
+        Message::Flush { .. } => Message::FlushReply,
         _ => Message::Error {
             text: String::from("the grave is silent"),
         },

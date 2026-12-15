@@ -4,14 +4,13 @@
 extern crate alloc;
 
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::panic::PanicInfo;
 
 use seance::transport::{Board, SPAN_MSG};
-use seance::{decode_request_tagged, encode_tagged, Message, VERSION_9P};
+use seance::{decode_request_tagged, encode_tagged, Dir, Message, Qid, VERSION_9P};
 
 mod font;
 
@@ -87,9 +86,11 @@ const FILE_CONS: u8 = 2;
 const FILE_WINID: u8 = 3;
 const FILE_WSYS: u8 = 4;
 
-const FID_CAP: usize = 16;
+const FID_CAP: usize = 64;
+static mut FID_KEY: [u32; FID_CAP] = [0; FID_CAP];
 static mut FID_KIND: [u8; FID_CAP] = [FILE_NONE; FID_CAP];
 static mut FID_WIN: [usize; FID_CAP] = [WIN_NONE; FID_CAP];
+const IOUNIT: u32 = (SPAN_MSG - 32) as u32;
 
 #[derive(Clone, Copy)]
 struct Win {
@@ -145,27 +146,56 @@ fn win_by_id(id: u32) -> Option<usize> {
     wins().iter().position(|w| w.id == id)
 }
 
-fn remember(fid: u32, kind: u8, win: usize) {
+fn remember(fid: u32, kind: u8, win: usize) -> bool {
     unsafe {
+        let keys = core::ptr::addr_of_mut!(FID_KEY).as_mut().unwrap();
         let kind_at = core::ptr::addr_of_mut!(FID_KIND).as_mut().unwrap();
         let win_at = core::ptr::addr_of_mut!(FID_WIN).as_mut().unwrap();
-        let slot = (fid % FID_CAP as u32) as usize;
-        kind_at[slot] = kind;
-        win_at[slot] = win;
+        let mut free = FID_CAP;
+        for i in 0..FID_CAP {
+            if keys[i] == fid && kind_at[i] != FILE_NONE {
+                kind_at[i] = kind;
+                win_at[i] = win;
+                return true;
+            }
+            if kind_at[i] == FILE_NONE && free == FID_CAP {
+                free = i;
+            }
+        }
+        if free == FID_CAP {
+            return false;
+        }
+        keys[free] = fid;
+        kind_at[free] = kind;
+        win_at[free] = win;
+        true
     }
 }
 
 fn recall(fid: u32) -> (u8, usize) {
     unsafe {
-        let kind_at = core::ptr::addr_of!(FID_KIND).as_ref().unwrap();
-        let win_at = core::ptr::addr_of!(FID_WIN).as_ref().unwrap();
-        let slot = (fid % FID_CAP as u32) as usize;
-        (kind_at[slot], win_at[slot])
+        let keys = core::ptr::addr_of_mut!(FID_KEY).as_mut().unwrap();
+        let kind_at = core::ptr::addr_of_mut!(FID_KIND).as_mut().unwrap();
+        let win_at = core::ptr::addr_of_mut!(FID_WIN).as_mut().unwrap();
+        for i in 0..FID_CAP {
+            if keys[i] == fid && kind_at[i] != FILE_NONE {
+                return (kind_at[i], win_at[i]);
+            }
+        }
+        (FILE_NONE, WIN_NONE)
     }
 }
 
 fn forget(fid: u32) {
-    remember(fid, FILE_NONE, WIN_NONE);
+    unsafe {
+        let keys = core::ptr::addr_of_mut!(FID_KEY).as_mut().unwrap();
+        let kind_at = core::ptr::addr_of_mut!(FID_KIND).as_mut().unwrap();
+        for i in 0..FID_CAP {
+            if keys[i] == fid && kind_at[i] != FILE_NONE {
+                kind_at[i] = FILE_NONE;
+            }
+        }
+    }
 }
 
 // The rio arithmetic, wctl.c: a window must sit inside the screen, show
@@ -613,6 +643,38 @@ fn serve(msg: &Message) -> Message {
             forget(*fid);
             Message::Clunk { fid: *fid }
         }
+        Message::Open { fid, .. } => {
+            let (kind, _win) = recall(*fid);
+            if kind == FILE_NONE {
+                Message::Error {
+                    text: String::from("open a grave before opening it"),
+                }
+            } else {
+                Message::OpenReply {
+                    qid: file_qid(kind, _win),
+                    iounit: IOUNIT,
+                }
+            }
+        }
+        Message::Stat { fid } => {
+            let (kind, win) = recall(*fid);
+            if kind == FILE_NONE {
+                Message::Error {
+                    text: String::from("open a grave before reading it"),
+                }
+            } else {
+                Message::StatReply {
+                    stat: file_dir(kind, win),
+                }
+            }
+        }
+        Message::Create { .. } => Message::Error {
+            text: String::from("windows are born of wctl, not of create"),
+        },
+        Message::Wstat { .. } => Message::Error {
+            text: String::from("the tree keeps its own names"),
+        },
+        Message::Flush { .. } => Message::FlushReply,
         _ => Message::Error {
             text: String::from("the tree is silent"),
         },
@@ -622,20 +684,10 @@ fn serve(msg: &Message) -> Message {
 fn walk(fid: u32, newfid: u32, path: &[String]) -> Message {
     forget(newfid);
     if path.len() == 1 && path[0] == "wctl" {
-        remember(newfid, FILE_WCTL, WIN_NONE);
-        return Message::Walk {
-            fid,
-            newfid,
-            path: Vec::new(),
-        };
+        return open_fid(fid, newfid, FILE_WCTL, WIN_NONE);
     }
     if path.len() == 1 && path[0] == "wsys" {
-        remember(newfid, FILE_WSYS, WIN_NONE);
-        return Message::Walk {
-            fid,
-            newfid,
-            path: Vec::new(),
-        };
+        return open_fid(fid, newfid, FILE_WSYS, WIN_NONE);
     }
     if path.len() == 3 && path[0] == "wsys" {
         let id: u32 = match path[1].parse() {
@@ -655,24 +707,28 @@ fn walk(fid: u32, newfid: u32, path: &[String]) -> Message {
             }
         };
         if path[2] == "cons" {
-            remember(newfid, FILE_CONS, idx);
-            return Message::Walk {
-                fid,
-                newfid,
-                path: Vec::new(),
-            };
+            return open_fid(fid, newfid, FILE_CONS, idx);
         }
         if path[2] == "winid" {
-            remember(newfid, FILE_WINID, idx);
-            return Message::Walk {
-                fid,
-                newfid,
-                path: Vec::new(),
-            };
+            return open_fid(fid, newfid, FILE_WINID, idx);
         }
     }
     Message::Error {
         text: String::from("no such grave"),
+    }
+}
+
+fn open_fid(fid: u32, newfid: u32, kind: u8, win: usize) -> Message {
+    if remember(newfid, kind, win) {
+        Message::Walk {
+            fid,
+            newfid,
+            path: Vec::new(),
+        }
+    } else {
+        Message::Error {
+            text: String::from("the ledger is full"),
+        }
     }
 }
 
@@ -697,32 +753,7 @@ fn read(fid: u32, offset: u64, count: u32) -> Message {
                     text: String::from("open a window before reading it"),
                 };
             }
-            // the cons read is the console itself: every row the paper
-            // holds, trailing blanks trimmed, rows joined by newlines,
-            // the empty paper below the last line left out
-            let w = &wins()[win];
-            let mut out = Vec::new();
-            let mut last = w.rows;
-            while last > 0 {
-                let row = &w.text[(last - 1) * w.cols..(last - 1) * w.cols + w.cols];
-                let nonblank = row.iter().any(|c| *c != b' ');
-                if nonblank {
-                    break;
-                }
-                last -= 1;
-            }
-            for r in 0..last {
-                if r > 0 {
-                    out.push(b'\n');
-                }
-                let row = &w.text[r * w.cols..r * w.cols + w.cols];
-                let mut line = row;
-                while line.len() > 0 && line[line.len() - 1] == b' ' {
-                    line = &line[..line.len() - 1];
-                }
-                out.extend_from_slice(line);
-            }
-            out
+            cons_text(win)
         }
         _ => {
             return Message::Error {
@@ -734,6 +765,81 @@ fn read(fid: u32, offset: u64, count: u32) -> Message {
     let upto = from.saturating_add(count as usize).min(source.len());
     Message::ReadReply {
         data: source[from..upto].to_vec(),
+    }
+}
+
+// cons_text(): the cons read is the console itself: every row the paper
+// holds, trailing blanks trimmed, rows joined by newlines, the empty
+// paper below the last line left out
+fn cons_text(win: usize) -> Vec<u8> {
+    let w = &wins()[win];
+    let mut out = Vec::new();
+    let mut last = w.rows;
+    while last > 0 {
+        let row = &w.text[(last - 1) * w.cols..(last - 1) * w.cols + w.cols];
+        let nonblank = row.iter().any(|c| *c != b' ');
+        if nonblank {
+            break;
+        }
+        last -= 1;
+    }
+    for r in 0..last {
+        if r > 0 {
+            out.push(b'\n');
+        }
+        let row = &w.text[r * w.cols..r * w.cols + w.cols];
+        let mut line = row;
+        while line.len() > 0 && line[line.len() - 1] == b' ' {
+            line = &line[..line.len() - 1];
+        }
+        out.extend_from_slice(line);
+    }
+    out
+}
+
+fn file_qid(kind: u8, win: usize) -> Qid {
+    Qid {
+        typ: if kind == FILE_WSYS { 0x80 } else { 0 },
+        vers: 0,
+        path: if win == WIN_NONE {
+            kind as u64
+        } else {
+            (win as u64) * 256 + kind as u64
+        },
+    }
+}
+
+fn file_dir(kind: u8, win: usize) -> Dir {
+    let (name, mode, length) = match kind {
+        FILE_WCTL => ("wctl", 0o666, wctl_text().len() as u64),
+        FILE_WSYS => ("wsys", 0x8000_0000 | 0o555, 0),
+        FILE_WINID => {
+            let mut out = Vec::new();
+            if let Some(w) = wins().get(win) {
+                push_num(&mut out, w.id);
+            }
+            ("winid", 0o444, out.len() as u64)
+        }
+        _ => (
+            "cons",
+            0o644,
+            if win < wins().len() {
+                cons_text(win).len() as u64
+            } else {
+                0
+            },
+        ),
+    };
+    Dir {
+        qid: file_qid(kind, win),
+        mode,
+        atime: 0,
+        mtime: 0,
+        length,
+        name: String::from(name),
+        uid: String::from("necromancer"),
+        gid: String::from("rio"),
+        muid: String::from("necromancer"),
     }
 }
 
