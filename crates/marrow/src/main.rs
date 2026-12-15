@@ -736,6 +736,21 @@ fn helper_step() {
             boot::halt();
         }
     };
+    let kind = match &reply {
+        Message::Version { .. } => 1,
+        Message::Attach { .. } => 2,
+        Message::Walk { .. } => 3,
+        Message::ReadReply { .. } => 4,
+        Message::WriteReply { .. } => 5,
+        Message::Clunk { .. } => 6,
+        Message::FlushReply => 7,
+        Message::OpenReply { .. } => 8,
+        Message::CreateReply { .. } => 9,
+        Message::StatReply { .. } => 10,
+        Message::WstatReply => 11,
+        Message::Error { .. } => 12,
+        _ => 0,
+    };
     let step = ACOLYTE_STEP.load(Ordering::Relaxed);
     match (step, reply) {
         (
@@ -805,21 +820,7 @@ fn helper_step() {
             console::serial(b"procession: the acolyte said something else at step ");
             console::serial_num(ACOLYTE_STEP.load(Ordering::Relaxed));
             console::serial(b" kind ");
-            console::serial_num(match &reply {
-                Message::Version { .. } => 1,
-                Message::Attach { .. } => 2,
-                Message::Walk { .. } => 3,
-                Message::ReadReply { .. } => 4,
-                Message::WriteReply { .. } => 5,
-                Message::Clunk { .. } => 6,
-                Message::FlushReply => 7,
-                Message::OpenReply { .. } => 8,
-                Message::CreateReply { .. } => 9,
-                Message::StatReply { .. } => 10,
-                Message::WstatReply => 11,
-                Message::Error { .. } => 12,
-                _ => 0,
-            });
+            console::serial_num(kind);
             console::serial(b"\n");
             boot::halt();
         }
