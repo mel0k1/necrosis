@@ -11,6 +11,7 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use charnel::Holes;
 use seance::transport::Board;
 use seance::{encode_tagged, decode_reply_tagged, Message, VERSION_9P};
 
@@ -2128,7 +2129,8 @@ pub(crate) fn wipe_statics() {
             1,
         );
         core::ptr::write_bytes(core::ptr::addr_of_mut!(POOL).cast::<u8>(), 0, POOL_LEN);
-        *core::ptr::addr_of_mut!(POOL_AT).as_mut().unwrap() = 0;
+        *core::ptr::addr_of_mut!(SEEDED).as_mut().unwrap() = false;
+        core::ptr::addr_of_mut!(HOLES).as_mut().unwrap().restore(&[]);
         *core::ptr::addr_of_mut!(SWAP_Q_HEAD).as_mut().unwrap() = 0;
         *core::ptr::addr_of_mut!(SWAP_Q_TAIL).as_mut().unwrap() = 0;
     }
@@ -2160,23 +2162,34 @@ struct Marrow;
 
 const POOL_LEN: usize = 131072;
 static mut POOL: [u8; POOL_LEN] = [0; POOL_LEN];
-static mut POOL_AT: usize = 0;
+static mut HOLES: Holes<96> = Holes::new();
+static mut SEEDED: bool = false;
 
 unsafe impl GlobalAlloc for Marrow {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if layout.size() == 0 {
             return core::ptr::null_mut();
         }
-        let at = core::ptr::addr_of_mut!(POOL_AT).as_mut().unwrap();
-        let spot = (*at + layout.align() - 1) & !(layout.align() - 1);
-        if spot + layout.size() > POOL_LEN {
-            return core::ptr::null_mut();
+        let holes = core::ptr::addr_of_mut!(HOLES).as_mut().unwrap();
+        if !*core::ptr::addr_of_mut!(SEEDED).as_mut().unwrap() {
+            holes.seed(
+                core::ptr::addr_of_mut!(POOL).cast::<u8>() as u64,
+                POOL_LEN as u64,
+            );
+            *core::ptr::addr_of_mut!(SEEDED).as_mut().unwrap() = true;
         }
-        *at = spot + layout.size();
-        core::ptr::addr_of_mut!(POOL).cast::<u8>().add(spot)
+        match holes.take(layout.size() as u64, layout.align() as u64) {
+            Some(at) => core::ptr::addr_of_mut!(POOL).cast::<u8>().add(at as usize),
+            None => core::ptr::null_mut(),
+        }
     }
 
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        core::ptr::addr_of_mut!(HOLES)
+            .as_mut()
+            .unwrap()
+            .give(ptr as u64, layout.size() as u64);
+    }
 }
 
 #[global_allocator]

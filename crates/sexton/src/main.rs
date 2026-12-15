@@ -10,6 +10,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::panic::PanicInfo;
 
+use charnel::Holes;
 use seance::transport::{Board, SPAN_MSG};
 use seance::{decode_request_tagged, encode_tagged, Dir, Message, Qid, VERSION_9P};
 
@@ -34,28 +35,40 @@ struct Heap;
 
 const POOL_LEN: usize = 65536;
 static mut POOL: [u8; POOL_LEN] = [0; POOL_LEN];
-static mut POOL_AT: usize = 0;
-const FID_CAP: usize = 64;
-static mut FID_KEY: [u32; FID_CAP] = [0; FID_CAP];
-static mut FID_FILE: [u8; FID_CAP] = [FILE_NONE; FID_CAP];
-const IOUNIT: u32 = (SPAN_MSG - 32) as u32;
+static mut HOLES: Holes<96> = Holes::new();
+static mut SEEDED: bool = false;
 
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if layout.size() == 0 {
             return core::ptr::null_mut();
         }
-        let at = core::ptr::addr_of_mut!(POOL_AT).as_mut().unwrap();
-        let spot = (*at + layout.align() - 1) & !(layout.align() - 1);
-        if spot + layout.size() > POOL_LEN {
-            return core::ptr::null_mut();
+        let holes = core::ptr::addr_of_mut!(HOLES).as_mut().unwrap();
+        if !*core::ptr::addr_of_mut!(SEEDED).as_mut().unwrap() {
+            holes.seed(
+                core::ptr::addr_of_mut!(POOL).cast::<u8>() as u64,
+                POOL_LEN as u64,
+            );
+            *core::ptr::addr_of_mut!(SEEDED).as_mut().unwrap() = true;
         }
-        *at = spot + layout.size();
-        core::ptr::addr_of_mut!(POOL).cast::<u8>().add(spot)
+        match holes.take(layout.size() as u64, layout.align() as u64) {
+            Some(at) => core::ptr::addr_of_mut!(POOL).cast::<u8>().add(at as usize),
+            None => core::ptr::null_mut(),
+        }
     }
 
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        core::ptr::addr_of_mut!(HOLES)
+            .as_mut()
+            .unwrap()
+            .give(ptr as u64, layout.size() as u64);
+    }
 }
+
+const FID_CAP: usize = 64;
+static mut FID_KEY: [u32; FID_CAP] = [0; FID_CAP];
+static mut FID_FILE: [u8; FID_CAP] = [FILE_NONE; FID_CAP];
+const IOUNIT: u32 = (SPAN_MSG - 32) as u32;
 
 #[global_allocator]
 static HEAP: Heap = Heap;
