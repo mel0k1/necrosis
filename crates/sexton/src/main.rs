@@ -52,7 +52,7 @@ unsafe impl GlobalAlloc for Heap {
             *core::ptr::addr_of_mut!(SEEDED).as_mut().unwrap() = true;
         }
         match holes.take(layout.size() as u64, layout.align() as u64) {
-            Some(at) => core::ptr::addr_of_mut!(POOL).cast::<u8>().add(at as usize),
+            Some(at) => at as usize as *mut u8,
             None => core::ptr::null_mut(),
         }
     }

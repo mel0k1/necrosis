@@ -141,7 +141,9 @@ pub extern "C" fn _start() -> ! {
         console::serial(b"sexton: no stack to rise on\n");
         boot::halt();
     }
-    // The gate runs two corpses' handlers on one stack: give it four pages.
+    // The gate runs two corpses' handlers on one stack: give it four
+    // pages. Frames come up from the floor now, so the last one is the
+    // highest and the stack closes exactly on its ceiling.
     let mut gate_base = 0u64;
     for _ in 0..4 {
         gate_base = match vm::alloc_frame() {
@@ -152,8 +154,8 @@ pub extern "C" fn _start() -> ! {
             }
         };
     }
-    cpu::set_kernel_stack(gate_base + 0x4000 + vm::hhdm());
-    GATE_TOP.store(gate_base + 0x4000 + vm::hhdm(), Ordering::Release);
+    cpu::set_kernel_stack(gate_base + 0x1000 + vm::hhdm());
+    GATE_TOP.store(gate_base + 0x1000 + vm::hhdm(), Ordering::Release);
     let call = encode_tagged(
         1,
         &Message::Version {
@@ -2026,7 +2028,9 @@ pub extern "C" fn page_fault_gate(frame: *mut cpu::SwitchFrame) -> u64 {
         asm!("mov {}, cr2", out(reg) cr2, options(nostack, preserves_flags));
     }
     if cr2 >= 0x8000_0000 {
-        console::serial(b"vm: the kernel dug into shadow\n");
+        console::serial(b"vm: the kernel dug into shadow at ");
+        console::serial_num(cr2);
+        console::serial(b"\n");
         boot::halt();
     }
     let slot = sched::current();
@@ -2187,7 +2191,7 @@ unsafe impl GlobalAlloc for Marrow {
             *core::ptr::addr_of_mut!(SEEDED).as_mut().unwrap() = true;
         }
         match holes.take(layout.size() as u64, layout.align() as u64) {
-            Some(at) => core::ptr::addr_of_mut!(POOL).cast::<u8>().add(at as usize),
+            Some(at) => at as usize as *mut u8,
             None => core::ptr::null_mut(),
         }
     }
