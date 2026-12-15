@@ -17,6 +17,7 @@ dependencies = [
 name = "marrow"
 version = "1.2.0"
 dependencies = [
+ "charnel",
  "seance",
 ]
 

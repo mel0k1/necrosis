@@ -48,6 +48,20 @@ static REAPED: AtomicBool = AtomicBool::new(false);
 static SEP: AtomicU64 = AtomicU64::new(0);
 static mut SEP_SCORE_A: [u8; 20] = [0; 20];
 static mut SEP_SCORE_B: [u8; 20] = [0; 20];
+// The swapper's yard: the page in flight, its chunks' scores, and the
+// pit where faulted corpses wait for their ground to come home.
+static mut SWAP_STAGE: [u8; 4096] = [0; 4096];
+static mut SWAP_SCORES: [[u8; 20]; 8] = [[0; 20]; 8];
+static mut SWAP_PAGE_SCORE: [u8; 20] = [0; 20];
+static mut SWAP_SPACE: u64 = 0;
+static mut SWAP_VADDR: u64 = 0;
+static mut SWAP_FLAGS: u64 = 0;
+static mut SWAP_FRAME: u64 = 0;
+static mut SWAP_SLOT: usize = 0;
+const SWAP_Q_N: usize = 8;
+static mut SWAP_Q: [(usize, u64, u64, usize); SWAP_Q_N] = [(0, 0, 0, 0); SWAP_Q_N];
+static mut SWAP_Q_HEAD: usize = 0;
+static mut SWAP_Q_TAIL: usize = 0;
 
 fn ring_state(board: &Board) {
     write_num(board.req.head.load(Ordering::Acquire));
@@ -288,7 +302,6 @@ pub extern "C" fn dispatch_at_tick(frame: *mut cpu::SwitchFrame) -> *const cpu::
 
 fn dispatch_inner(frame: *mut cpu::SwitchFrame, gated: bool) -> *const cpu::SwitchFrame {
     let slot = sched::current();
-
     sched::save(slot, unsafe { &*frame });
     match sched::role_of(slot) {
         sched::ROLE_SEXTON => session_step(),
@@ -297,6 +310,8 @@ fn dispatch_inner(frame: *mut cpu::SwitchFrame, gated: bool) -> *const cpu::Swit
         sched::ROLE_GRAFT => graft_step(),
         _ => phantom_step(gated),
     }
+    sep_step();
+    swap_step();
     schedule(slot)
 }
 
@@ -428,6 +443,21 @@ pub extern "C" fn wait_gate(frame: *mut cpu::SwitchFrame) -> *const cpu::SwitchF
             console::write(b"\n");
             sched::frame_mut(slot).gpr[0] = status;
             sched::frame_mut(slot).gpr[2] = child as u64;
+            // The reaper takes the remains home: the board page goes back
+            // to the low ground first, then the whole user half of the
+            // child's space, tables included, the PML4 last.
+            let space = sched::cr3_of(child);
+            if space != 0 && space & vm::PT_ADDR_MASK != vm::cr3_value() & vm::PT_ADDR_MASK {
+                vm::clear_leaf(space, vm::BOARD3_ADDR);
+                let board3 = BOARD3_FRAME.swap(0, Ordering::AcqRel);
+                if board3 != 0 {
+                    vm::free_frame_low(board3);
+                }
+                let pages = vm::free_space(space);
+                console::write(b"reap: the ground returns, ");
+                write_num(pages);
+                console::write(b" pages\n");
+            }
         }
         None => {
             console::write(b"procession: slot ");
@@ -1599,6 +1629,12 @@ fn phantom_step(gated: bool) {
                 SEP.store(101, Ordering::Relaxed);
                 sched::wakeup(2);
             }
+            // The incision 's': the necromancer names the victim, one page
+            // of the phantom's rest goes to the vault, and the corpse
+            // misses it on its very next breath.
+            if frame[0] == b's' && SEP.load(Ordering::Acquire) == 0 {
+                swap_command();
+            }
         }
     }
     // The first shift is a nap: the CI counts five ticks of pulse across
@@ -1610,7 +1646,6 @@ fn phantom_step(gated: bool) {
         sched::sleep_ticks(slot, 5 * sched::TICK_HZ);
         return;
     }
-    sep_step();
     while let Some(code) = keyq_peek() {
         if !board.post(&board.req, &[code]) {
             break;
@@ -1772,6 +1807,102 @@ fn sep_step() {
             console::write(b"sepulcher: the dead rose, 2 bodies byte-equal\n");
             SEP.store(0, Ordering::Relaxed);
         }
+        20..=27 => {
+            if refused {
+                sep_refused(&reply);
+            }
+            let chunk = (step - 20) as usize;
+            unsafe {
+                core::ptr::addr_of_mut!(SWAP_SCORES)
+                    .as_mut()
+                    .unwrap()[chunk]
+                    .copy_from_slice(&reply.score);
+            }
+            if step < 27 {
+                let at = (chunk + 1) * 512;
+                let body = unsafe {
+                    core::slice::from_raw_parts(
+                        core::ptr::addr_of!(SWAP_STAGE).as_ref().unwrap().as_ptr().add(at),
+                        512,
+                    )
+                };
+                sep_ask(seance::venti::VR_WRITE, &[0; 20], body);
+                SEP.store(step + 1, Ordering::Relaxed);
+                sched::wakeup(2);
+                return;
+            }
+            let scores = unsafe { *core::ptr::addr_of!(SWAP_SCORES).as_ref().unwrap() };
+            let space = unsafe { *core::ptr::addr_of!(SWAP_SPACE).as_ref().unwrap() };
+            let vaddr = unsafe { *core::ptr::addr_of!(SWAP_VADDR).as_ref().unwrap() };
+            let flags = unsafe { *core::ptr::addr_of!(SWAP_FLAGS).as_ref().unwrap() };
+            match vm::swap_remember(space, vaddr, flags, &scores) {
+                Some(_) => {}
+                None => {
+                    console::serial(b"swap: the ledger is full, the page is lost\n");
+                    boot::halt();
+                }
+            }
+            let frame = unsafe { *core::ptr::addr_of!(SWAP_FRAME).as_ref().unwrap() };
+            vm::free_frame(frame);
+            console::write(b"swap: the page went to the vault ");
+            unsafe {
+                write_score_hex(&*core::ptr::addr_of!(SWAP_PAGE_SCORE).as_ref().unwrap());
+            }
+            console::write(b"\n");
+            SEP.store(0, Ordering::Relaxed);
+        }
+        30..=37 => {
+            if refused {
+                sep_refused(&reply);
+            }
+            let chunk = (step - 30) as usize;
+            if reply.data.len() > 512 {
+                console::serial(b"swap: a chunk came back too fat\n");
+                boot::halt();
+            }
+            unsafe {
+                let stage = core::ptr::addr_of_mut!(SWAP_STAGE).as_mut().unwrap();
+                stage[chunk * 512..chunk * 512 + reply.data.len()].copy_from_slice(&reply.data);
+                if reply.data.len() < 512 && step != 37 {
+                    console::serial(b"swap: a chunk came back short\n");
+                    boot::halt();
+                }
+            }
+            if step < 37 {
+                let scores = unsafe { *core::ptr::addr_of!(SWAP_SCORES).as_ref().unwrap() };
+                sep_ask(seance::venti::VR_READ, &scores[chunk + 1], &[]);
+                SEP.store(step + 1, Ordering::Relaxed);
+                sched::wakeup(2);
+                return;
+            }
+            let frame = match vm::alloc_frame() {
+                Some(frame) => frame,
+                None => {
+                    console::serial(b"swap: no frame for the returning page\n");
+                    boot::halt();
+                }
+            };
+            unsafe {
+                let dst = (frame + vm::hhdm()) as *mut u8;
+                let stage = core::ptr::addr_of!(SWAP_STAGE).as_ref().unwrap();
+                core::ptr::copy_nonoverlapping(stage.as_ptr(), dst, 4096);
+            }
+            let space = unsafe { *core::ptr::addr_of!(SWAP_SPACE).as_ref().unwrap() };
+            let vaddr = unsafe { *core::ptr::addr_of!(SWAP_VADDR).as_ref().unwrap() };
+            let flags = unsafe { *core::ptr::addr_of!(SWAP_FLAGS).as_ref().unwrap() };
+            if !vm::install_page(space, vaddr, frame, flags) {
+                console::serial(b"swap: the page would not sit back down\n");
+                boot::halt();
+            }
+            let slot = unsafe { *core::ptr::addr_of!(SWAP_SLOT).as_ref().unwrap() };
+            sched::wakeup(slot);
+            let stage = unsafe { *core::ptr::addr_of!(SWAP_STAGE).as_ref().unwrap() };
+            let page_score = seance::venti::sha1(&stage);
+            console::write(b"swap: the page came back ");
+            write_score_hex(&page_score);
+            console::write(b"\n");
+            SEP.store(0, Ordering::Relaxed);
+        }
         _ => {}
     }
 }
@@ -1780,6 +1911,141 @@ fn sep_refused(reply: &seance::venti::VentiFrame) {
     console::write(b"sepulcher: the crypt refuses: ");
     console::write(&reply.data);
     console::write(b"\n");
+    boot::halt();
+}
+
+// swap_command(): the 's' key. One page of the phantom's rest goes dark
+// first, then rides the vault wire in eight pieces; the frame comes
+// back to the holes the moment the last score lands.
+fn swap_command() {
+    let pte = vm::dump_pte(vm::PHANTOM_STACK_PAGE);
+    if pte >= 0xDEAD_0000_0000_0000 || pte & 1 == 0 {
+        console::write(b"swap: nothing to bury on the phantom's rest\n");
+        return;
+    }
+    let frame = pte & vm::PT_ADDR_MASK;
+    let flags = pte & 0xfff | pte & (1 << 63);
+    vm::swap_clear(vm::PHANTOM_STACK_PAGE);
+    unsafe {
+        let stage = core::ptr::addr_of_mut!(SWAP_STAGE).as_mut().unwrap();
+        let src = (frame + vm::hhdm()) as *const u8;
+        core::ptr::copy_nonoverlapping(src, stage.as_mut_ptr(), 4096);
+        *core::ptr::addr_of_mut!(SWAP_PAGE_SCORE).as_mut().unwrap() = seance::venti::sha1(stage);
+        *core::ptr::addr_of_mut!(SWAP_SPACE).as_mut().unwrap() = vm::cr3_value() & vm::PT_ADDR_MASK;
+        *core::ptr::addr_of_mut!(SWAP_VADDR).as_mut().unwrap() = vm::PHANTOM_STACK_PAGE;
+        *core::ptr::addr_of_mut!(SWAP_FLAGS).as_mut().unwrap() = flags;
+        *core::ptr::addr_of_mut!(SWAP_FRAME).as_mut().unwrap() = frame;
+    }
+    let stage = unsafe { core::ptr::addr_of!(SWAP_STAGE).as_ref().unwrap() };
+    sep_ask(seance::venti::VR_WRITE, &[0; 20], &stage[0..512]);
+    SEP.store(20, Ordering::Relaxed);
+    sched::wakeup(2);
+}
+
+// swap_step(): the pit. A faulted corpse waits here for its ground;
+// when the wire is free, the first sleeper's page starts its ride home.
+fn swap_step() {
+    if SEP.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    let head = unsafe { *core::ptr::addr_of!(SWAP_Q_HEAD).as_ref().unwrap() };
+    let tail = unsafe { *core::ptr::addr_of!(SWAP_Q_TAIL).as_ref().unwrap() };
+    if head == tail {
+        return;
+    }
+    let (slot, space, vaddr, idx) =
+        unsafe { core::ptr::addr_of!(SWAP_Q).as_ref().unwrap()[tail % SWAP_Q_N] };
+    let (scores, flags) = match vm::swap_scores(idx) {
+        Some(found) => found,
+        None => {
+            unsafe {
+                *core::ptr::addr_of_mut!(SWAP_Q_TAIL).as_mut().unwrap() = tail + 1;
+            }
+            return;
+        }
+    };
+    unsafe {
+        *core::ptr::addr_of_mut!(SWAP_SCORES).as_mut().unwrap() = scores;
+        *core::ptr::addr_of_mut!(SWAP_FLAGS).as_mut().unwrap() = flags;
+        *core::ptr::addr_of_mut!(SWAP_SPACE).as_mut().unwrap() = space;
+        *core::ptr::addr_of_mut!(SWAP_VADDR).as_mut().unwrap() = vaddr;
+        *core::ptr::addr_of_mut!(SWAP_SLOT).as_mut().unwrap() = slot;
+        *core::ptr::addr_of_mut!(SWAP_Q_TAIL).as_mut().unwrap() = tail + 1;
+    }
+    sep_ask(seance::venti::VR_READ, &scores[0], &[]);
+    SEP.store(30, Ordering::Relaxed);
+    sched::wakeup(2);
+}
+
+fn swap_queued(slot: usize, page: u64) -> bool {
+    unsafe {
+        let head = *core::ptr::addr_of!(SWAP_Q_HEAD).as_ref().unwrap();
+        let tail = *core::ptr::addr_of!(SWAP_Q_TAIL).as_ref().unwrap();
+        for i in tail..head {
+            let (s, _, v, _) = core::ptr::addr_of!(SWAP_Q).as_ref().unwrap()[i % SWAP_Q_N];
+            if s == slot && v == page {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn swap_push(slot: usize, space: u64, page: u64, idx: usize) {
+    unsafe {
+        let head = *core::ptr::addr_of_mut!(SWAP_Q_HEAD).as_mut().unwrap();
+        let tail = *core::ptr::addr_of!(SWAP_Q_TAIL).as_ref().unwrap();
+        if head - tail >= SWAP_Q_N {
+            console::serial(b"swap: the pit is crowded, a sleeper is lost\n");
+            boot::halt();
+        }
+        core::ptr::addr_of_mut!(SWAP_Q).as_mut().unwrap()[head % SWAP_Q_N] =
+            (slot, space, page, idx);
+        *core::ptr::addr_of_mut!(SWAP_Q_HEAD).as_mut().unwrap() = head + 1;
+    }
+}
+
+// page_fault_gate(): vector 14. A corpse missed its page. A page the
+// swapper buried comes back from the vault; the sleeper hands the
+// machine to whoever walks next, and the keeper is woken to serve the
+// ride. A miss the ledger never heard of stops the seance — a corpse
+// walking on nothing is a lie the kernel will not tell.
+#[unsafe(no_mangle)]
+pub extern "C" fn page_fault_gate(frame: *mut cpu::SwitchFrame) -> u64 {
+    let cr2: u64;
+    unsafe {
+        asm!("mov {}, cr2", out(reg) cr2, options(nostack, preserves_flags));
+    }
+    if cr2 >= 0x8000_0000 {
+        console::serial(b"vm: the kernel dug into shadow\n");
+        boot::halt();
+    }
+    let slot = sched::current();
+    if slot == 2 {
+        console::serial(b"vm: the keeper's own page is out, no one serves\n");
+        boot::halt();
+    }
+    let space = sched::cr3_of(slot) & vm::PT_ADDR_MASK;
+    let page = cr2 & !0xfff;
+    let idx = match vm::swap_lookup(space, page) {
+        Some(idx) => idx,
+        None => {
+            console::serial(b"vm: no ground under the corpse\n");
+            boot::halt();
+        }
+    };
+    if !swap_queued(slot, page) {
+        swap_push(slot, space, page, idx);
+    }
+    sched::save(slot, unsafe { &*frame });
+    sched::sleep(slot);
+    sched::wakeup(2);
+    let next = sched::pick(slot);
+    if sched::state_of(next) == sched::SRUN {
+        vm::use_space(sched::cr3_of(next));
+        return core::ptr::from_ref(sched::frame_of(next)) as u64;
+    }
+    console::serial(b"vm: no one to walk while the page is out\n");
     boot::halt();
 }
 
@@ -1863,6 +2129,8 @@ pub(crate) fn wipe_statics() {
         );
         core::ptr::write_bytes(core::ptr::addr_of_mut!(POOL).cast::<u8>(), 0, POOL_LEN);
         *core::ptr::addr_of_mut!(POOL_AT).as_mut().unwrap() = 0;
+        *core::ptr::addr_of_mut!(SWAP_Q_HEAD).as_mut().unwrap() = 0;
+        *core::ptr::addr_of_mut!(SWAP_Q_TAIL).as_mut().unwrap() = 0;
     }
 }
 

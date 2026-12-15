@@ -75,6 +75,9 @@ pub fn init() {
     for (vector, fault) in FAULT_FN.iter().enumerate() {
         tables.idt[vector] = gate(*fault as *const () as usize as u64, KERNEL_CODE, 0x8e);
     }
+    // Vector 14 is the fault gate's own door: a corpse missed its page,
+    // the swapper's ledger decides whether the vault owes it back.
+    tables.idt[14] = gate(page_fault_bare as *const () as usize as u64, KERNEL_CODE, 0x8e);
     tables.idt[0x20] = gate(clock_bare as *const () as usize as u64, KERNEL_CODE, 0x8e);
     tables.idt[0x21] = gate(kbd_bare as *const () as usize as u64, KERNEL_CODE, 0x8e);
     tables.idt[0xff] = gate(quiet_bare as *const () as usize as u64, KERNEL_CODE, 0x8e);
@@ -621,6 +624,94 @@ macro_rules! procession_gate {
 procession_gate!(spawn_bare, "spawn_gate");
 procession_gate!(exit_bare, "exit_gate");
 procession_gate!(wait_bare, "wait_gate");
+
+// The fault gate: same skeleton as the procession's, one word longer on
+// the way out — the CPU left an error code under the frame, and the
+// iret must not eat it. The handler answers with another corpse's
+// frame, or the same one, and the interrupted instruction simply
+// happens again.
+#[unsafe(naked)]
+extern "C" fn page_fault_bare() {
+    core::arch::naked_asm!(
+        "push r15",
+        "push r14",
+        "push r13",
+        "push r12",
+        "push rbp",
+        "push rbx",
+        "push r11",
+        "push r10",
+        "push r9",
+        "push r8",
+        "push rdi",
+        "push rsi",
+        "push rdx",
+        "push rcx",
+        "push rax",
+        "lea rdi, [rsp]",
+        "call page_fault_gate",
+        "test rax, rax",
+        "je 7f",
+        "mov rdx, [rax]",
+        "mov [rsp], rdx",
+        "mov rdx, [rax + 8]",
+        "mov [rsp + 8], rdx",
+        "mov rdx, [rax + 16]",
+        "mov [rsp + 16], rdx",
+        "mov rdx, [rax + 24]",
+        "mov [rsp + 24], rdx",
+        "mov rdx, [rax + 32]",
+        "mov [rsp + 32], rdx",
+        "mov rdx, [rax + 40]",
+        "mov [rsp + 40], rdx",
+        "mov rdx, [rax + 48]",
+        "mov [rsp + 48], rdx",
+        "mov rdx, [rax + 56]",
+        "mov [rsp + 56], rdx",
+        "mov rdx, [rax + 64]",
+        "mov [rsp + 64], rdx",
+        "mov rdx, [rax + 72]",
+        "mov [rsp + 72], rdx",
+        "mov rdx, [rax + 80]",
+        "mov [rsp + 80], rdx",
+        "mov rdx, [rax + 88]",
+        "mov [rsp + 88], rdx",
+        "mov rdx, [rax + 96]",
+        "mov [rsp + 96], rdx",
+        "mov rdx, [rax + 104]",
+        "mov [rsp + 104], rdx",
+        "mov rdx, [rax + 112]",
+        "mov [rsp + 112], rdx",
+        "mov rdx, [rax + 120]",
+        "mov [rsp + 120], rdx",
+        "mov rdx, [rax + 128]",
+        "mov [rsp + 128], rdx",
+        "mov rdx, [rax + 136]",
+        "mov [rsp + 136], rdx",
+        "mov rdx, [rax + 144]",
+        "mov [rsp + 144], rdx",
+        "mov rdx, [rax + 152]",
+        "mov [rsp + 152], rdx",
+        "7:",
+        "pop rax",
+        "pop rcx",
+        "pop rdx",
+        "pop rsi",
+        "pop rdi",
+        "pop r8",
+        "pop r9",
+        "pop r10",
+        "pop r11",
+        "pop rbx",
+        "pop rbp",
+        "pop r12",
+        "pop r13",
+        "pop r14",
+        "pop r15",
+        "add rsp, 8",
+        "iretq"
+    );
+}
 
 // init_apic(): the local gate between the 8259 and the core. The LAPIC
 // ships enabled with LINT0 masked, so the legacy line never reaches the

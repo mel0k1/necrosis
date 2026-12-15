@@ -1,3 +1,4 @@
+use charnel::Holes;
 use core::arch::asm;
 use crate::boot;
 
@@ -40,18 +41,24 @@ pub const STACK4_TOP: u64 = 0x4800_0000;
 pub const STACK5_TOP: u64 = 0x4400_0000;
 pub const STACK_PAGES: u64 = 8;
 
-static mut BUMP_TOP: u64 = 0;
-static mut BUMP_PTR: u64 = 0;
-static mut BUMP_FLOOR: u64 = 0;
 static mut HHDM: u64 = 0;
 static mut CR3: u64 = 0;
+// The frames live in holes now, MINIX 1's mm/alloc.c shape: the first
+// hole that fits is carved from its bottom, every return merges. The
+// kernel window sits under the top of memory, the low window under
+// sixteen megabytes, where legacy DMA can still reach.
+const HOLE_CAP: usize = 32;
+const LOW_HOLE_CAP: usize = 8;
+static mut FRAMES: Holes<HOLE_CAP> = Holes::new();
+static mut LOW_FRAMES: Holes<LOW_HOLE_CAP> = Holes::new();
+const LOW_LIMIT: u64 = 0x100_0000;
 
 extern "C" {
     static __image_end: u8;
 }
 
 fn image_end_vma() -> u64 {
-    unsafe { core::ptr::addr_of!(__image_end) as usize as u64 }
+    core::ptr::addr_of!(__image_end) as usize as u64
 }
 
 pub fn init() {
@@ -70,19 +77,19 @@ pub fn init() {
                 let top = end & !0xfff;
                 let bottom = ((entry.base + 0xfff) & !0xfff) + 0x1000_0000;
                 if top > bottom {
-                    BUMP_TOP = top;
-                    BUMP_PTR = top - 0x20000;
-                    BUMP_FLOOR = top - 0x100_0000;
+                    let mut floor = top - 0x100_0000;
                     if let Some((physical, vbase)) = boot::kernel_address() {
                         let end = physical + (image_end_vma() - vbase);
                         let end = (end + 0xfff) & !0xfff;
-                        if end > BUMP_FLOOR && end < BUMP_TOP {
-                            BUMP_FLOOR = end;
+                        if end > floor && end < top {
+                            floor = end;
                         }
                     }
-                    if BUMP_FLOOR > BUMP_PTR - 0x1_0000 {
-                        BUMP_FLOOR = BUMP_TOP - 0x10_0000;
+                    let hole_top = top - 0x20000;
+                    if floor < hole_top {
+                        FRAMES.seed(floor, hole_top - floor);
                     }
+                    LOW_FRAMES.seed(0x20_0000, LOW_LIMIT - 0x20_0000);
                     break;
                 }
             }
@@ -115,33 +122,41 @@ fn msr_write(msr: u32, value: u64) {
     }
 }
 
-// amnesia(): the death. The address-space bookkeeping is gone — frames,
-// tables, the allocator's own pointer.
+// amnesia(): the death. The address-space bookkeeping is gone — holes,
+// tables, the allocator's own ground.
 pub fn amnesia() {
     unsafe {
         HHDM = 0;
         CR3 = 0;
-        BUMP_PTR = 0;
-        BUMP_TOP = 0;
-        BUMP_FLOOR = 0;
-        LOW_PTR = 0;
+        FRAMES.restore(&[]);
+        LOW_FRAMES.restore(&[]);
+        swap_amnesia();
     }
 }
 
 // revive(): the rise. The statics walk back from the crypt, then CR3 is
 // loaded in earnest — the new marrow must not inherit the dead one's TLB
 // shadows. NXE is armed again, as at birth.
-pub fn revive(hhdm: u64, cr3: u64, bump_ptr: u64, bump_top: u64, bump_floor: u64, low_ptr: u64) {
+pub fn revive(hhdm: u64, cr3: u64, k: &[(u64, u64)], l: &[(u64, u64)]) {
     unsafe {
         HHDM = hhdm;
         CR3 = cr3;
-        BUMP_PTR = bump_ptr;
-        BUMP_TOP = bump_top;
-        BUMP_FLOOR = bump_floor;
-        LOW_PTR = low_ptr;
+        FRAMES.restore(k);
+        LOW_FRAMES.restore(l);
         asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
         let efer = msr_read(0xc000_0080);
         msr_write(0xc000_0080, efer | 1 << 11);
+    }
+}
+
+// seal_holes(): the phoenix's read of both hole lists, straight into the
+// crypt — the risen marrow continues exactly the free ground the dead
+// one left.
+pub fn seal_holes(k: &mut [(u64, u64)], l: &mut [(u64, u64)]) -> (usize, usize) {
+    unsafe {
+        let kn = FRAMES.snapshot(k);
+        let ln = LOW_FRAMES.snapshot(l);
+        (kn, ln)
     }
 }
 
@@ -188,26 +203,25 @@ pub fn use_space(cr3: u64) {
     }
 }
 
-pub fn allocator() -> (u64, u64, u64, u64) {
-    unsafe { (BUMP_PTR, BUMP_TOP, BUMP_FLOOR, LOW_PTR) }
-}
-
+// alloc_frame(): a page of the kernel window, zeroed on the way out.
 pub fn alloc_frame() -> Option<u64> {
     unsafe {
-        let next = BUMP_PTR.checked_sub(0x1000)?;
-        let floor = if BUMP_FLOOR == 0 {
-            BUMP_TOP - 0x10_0000
-        } else {
-            BUMP_FLOOR
-        };
-        if next < floor {
-            return None;
-        }
-        BUMP_PTR = next;
-        let base = (HHDM + next) as *mut u8;
+        let frame = FRAMES.take(0x1000, 0x1000)?;
+        let base = (HHDM + frame) as *mut u8;
         core::ptr::write_bytes(base, 0, 0x1000);
-        Some(next)
+        Some(frame)
     }
+}
+
+// free_frame(): the bone goes back on the list, merged with its
+// neighbours. A hole list that cannot take it stops the seance — a
+// silently lost frame is a leak wearing a smile.
+pub fn free_frame(frame: u64) -> bool {
+    if !unsafe { FRAMES.give(frame, 0x1000) } {
+        crate::console::serial(b"vm: the hole list choked, a bone is lost\n");
+        crate::boot::halt();
+    }
+    true
 }
 
 pub fn hhdm() -> u64 {
@@ -395,16 +409,21 @@ pub fn dump_pte(vaddr: u64) -> u64 {
 
 // Boards live in low RAM, far from the kernel's own high pages: the
 // graveyard keeps its ouija on known-quiet ground.
-static mut LOW_PTR: u64 = 0x20_0000;
-
 pub fn alloc_frame_low() -> Option<u64> {
     unsafe {
-        let next = LOW_PTR;
-        LOW_PTR = next + 0x1000;
-        let base = (HHDM + next) as *mut u8;
+        let frame = LOW_FRAMES.take(0x1000, 0x1000)?;
+        let base = (HHDM + frame) as *mut u8;
         core::ptr::write_bytes(base, 0, 0x1000);
-        Some(next)
+        Some(frame)
     }
+}
+
+pub fn free_frame_low(frame: u64) -> bool {
+    if !unsafe { LOW_FRAMES.give(frame, 0x1000) } {
+        crate::console::serial(b"vm: the low holes choked, a bone is lost\n");
+        crate::boot::halt();
+    }
+    true
 }
 
 pub fn alloc_board(addr: u64) -> Option<u64> {
@@ -451,4 +470,220 @@ pub fn alloc_stack_at(top: u64) -> bool {
         Some(page) => alloc_region(page, STACK_PAGES),
         None => false,
     }
+}
+
+// free_space(): the reaper's walk. Every leaf under the space's user
+// half comes back, then the tables themselves, the PML4 last of all.
+// The higher half is the kernel's own ground and is left standing.
+pub fn free_space(space: u64) -> u64 {
+    let mut freed = 0u64;
+    unsafe {
+        let pml4 = (space & PT_ADDR_MASK) + HHDM;
+        for pdpt_i in 0..256usize {
+            let pdpt_v = ((pml4 + pdpt_i as u64 * 8) as *const u64).read_volatile();
+            if pdpt_v & PRESENT == 0 {
+                continue;
+            }
+            let pdpt = (pdpt_v & PT_ADDR_MASK) + HHDM;
+            for pd_i in 0..512usize {
+                let pd_v = ((pdpt + pd_i as u64 * 8) as *const u64).read_volatile();
+                if pd_v & PRESENT == 0 {
+                    continue;
+                }
+                let pd = (pd_v & PT_ADDR_MASK) + HHDM;
+                for pt_i in 0..512usize {
+                    let pt_v = ((pd + pt_i as u64 * 8) as *const u64).read_volatile();
+                    if pt_v & PRESENT == 0 {
+                        continue;
+                    }
+                    let pt = (pt_v & PT_ADDR_MASK) + HHDM;
+                    for pte_i in 0..512usize {
+                        let v = ((pt + pte_i as u64 * 8) as *const u64).read_volatile();
+                        if v & PRESENT != 0 && free_frame(v & PT_ADDR_MASK) {
+                            freed += 1;
+                        }
+                    }
+                    if free_frame(pt_v & PT_ADDR_MASK) {
+                        freed += 1;
+                    }
+                }
+                if free_frame(pd_v & PT_ADDR_MASK) {
+                    freed += 1;
+                }
+            }
+            if free_frame(pdpt_v & PT_ADDR_MASK) {
+                freed += 1;
+            }
+        }
+        if free_frame(space & PT_ADDR_MASK) {
+            freed += 1;
+        }
+    }
+    freed
+}
+
+// clear_leaf(): one leaf goes dark in a space the CPU is not walking —
+// the reaper's courtesy, so a shared page is freed exactly once.
+pub fn clear_leaf(space: u64, vaddr: u64) {
+    unsafe {
+        let pml4 = (space & PT_ADDR_MASK) + HHDM;
+        let pdpt = match table_slot(pml4, (vaddr >> 39) & 511, false) {
+            Some(t) => t,
+            None => return,
+        };
+        let pd = match table_slot(pdpt as u64, (vaddr >> 30) & 511, false) {
+            Some(t) => t,
+            None => return,
+        };
+        let pt = match table_slot(pd as u64, (vaddr >> 21) & 511, false) {
+            Some(t) => t,
+            None => return,
+        };
+        let pte_addr = (pt as u64 + ((vaddr >> 12) & 511) * 8) as *mut u64;
+        pte_addr.write_volatile(0);
+    }
+}
+
+// The swapper's ledger: pages that went to the vault, the space they
+// belong to, the leaf flags they wore, and the eight scores their
+// chunks found in the ossuary. The ledger lives inside one kernel
+// life: a death wipes it, and pages still out in the vault stay there
+// until the vault itself forgets them.
+pub const SWAP_N: usize = 16;
+const SWAP_CHUNKS: usize = 8;
+// The necromancer's swap command names its victim: one page of the
+// phantom's rest, the top of its eight — touched on the corpse's very
+// next breath, so the round trip is never left hanging.
+pub const PHANTOM_STACK_PAGE: u64 = 0x47ff_f000;
+
+#[derive(Clone, Copy)]
+pub struct SwapEntry {
+    pub used: bool,
+    pub space: u64,
+    pub vaddr: u64,
+    pub flags: u64,
+    pub scores: [[u8; 20]; SWAP_CHUNKS],
+}
+
+static mut SWAP: [SwapEntry; SWAP_N] = [SwapEntry {
+    used: false,
+    space: 0,
+    vaddr: 0,
+    flags: 0,
+    scores: [[0; 20]; SWAP_CHUNKS],
+}; SWAP_N];
+
+pub fn swap_remember(
+    space: u64,
+    vaddr: u64,
+    flags: u64,
+    scores: &[[u8; 20]; SWAP_CHUNKS],
+) -> Option<usize> {
+    unsafe {
+        let swap = core::ptr::addr_of_mut!(SWAP).as_mut().unwrap();
+        for i in 0..SWAP_N {
+            if !swap[i].used {
+                swap[i] = SwapEntry {
+                    used: true,
+                    space,
+                    vaddr,
+                    flags,
+                    scores: *scores,
+                };
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
+pub fn swap_lookup(space: u64, vaddr: u64) -> Option<usize> {
+    unsafe {
+        let swap = core::ptr::addr_of!(SWAP).as_ref().unwrap();
+        for i in 0..SWAP_N {
+            if swap[i].used && swap[i].space == space && swap[i].vaddr == vaddr {
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
+pub fn swap_scores(idx: usize) -> Option<([[u8; 20]; SWAP_CHUNKS], u64)> {
+    unsafe {
+        let swap = core::ptr::addr_of!(SWAP).as_ref().unwrap();
+        if idx >= SWAP_N || !swap[idx].used {
+            return None;
+        }
+        Some((swap[idx].scores, swap[idx].flags))
+    }
+}
+
+pub fn swap_take(idx: usize) {
+    unsafe {
+        let swap = core::ptr::addr_of_mut!(SWAP).as_mut().unwrap();
+        if idx < SWAP_N {
+            swap[idx].used = false;
+        }
+    }
+}
+
+pub fn swap_amnesia() {
+    unsafe {
+        let swap = core::ptr::addr_of_mut!(SWAP).as_mut().unwrap();
+        for i in 0..SWAP_N {
+            swap[i].used = false;
+        }
+    }
+}
+
+// swap_clear(): the leaf goes dark first, the copy follows — a page
+// unreachable from ring 3 cannot change under the burying.
+pub fn swap_clear(vaddr: u64) {
+    unsafe {
+        let pml4 = CR3 + HHDM;
+        let pdpt = match table_slot(pml4, (vaddr >> 39) & 511, false) {
+            Some(t) => t,
+            None => return,
+        };
+        let pd = match table_slot(pdpt as u64, (vaddr >> 30) & 511, false) {
+            Some(t) => t,
+            None => return,
+        };
+        let pt = match table_slot(pd as u64, (vaddr >> 21) & 511, false) {
+            Some(t) => t,
+            None => return,
+        };
+        let pte_addr = (pt as u64 + ((vaddr >> 12) & 511) * 8) as *mut u64;
+        pte_addr.write_volatile(0);
+        asm!("invlpg [{addr}]", addr = in(reg) vaddr, options(nostack, preserves_flags));
+    }
+}
+
+// install_page(): the page is home again. The walk happens through the
+// HHDM window without touching CR3 — the sleeper's tables are ground,
+// not the current walk — and the flush lands only when the space is
+// the one the CPU breathes right now.
+pub fn install_page(space: u64, vaddr: u64, frame: u64, flags: u64) -> bool {
+    unsafe {
+        let pml4 = (space & PT_ADDR_MASK) + HHDM;
+        let pdpt = match table_slot(pml4, (vaddr >> 39) & 511, true) {
+            Some(t) => t,
+            None => return false,
+        };
+        let pd = match table_slot(pdpt as u64, (vaddr >> 30) & 511, true) {
+            Some(t) => t,
+            None => return false,
+        };
+        let pt = match table_slot(pd as u64, (vaddr >> 21) & 511, true) {
+            Some(t) => t,
+            None => return false,
+        };
+        let pte_addr = (pt as u64 + ((vaddr >> 12) & 511) * 8) as *mut u64;
+        pte_addr.write_volatile(frame & PT_ADDR_MASK | flags | PRESENT);
+        if space & PT_ADDR_MASK == CR3 {
+            asm!("invlpg [{addr}]", addr = in(reg) vaddr, options(nostack, preserves_flags));
+        }
+    }
+    true
 }

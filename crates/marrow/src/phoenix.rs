@@ -43,10 +43,10 @@ pub struct Crypt {
     pub rebirths: u64,
     pub hhdm: u64,
     pub cr3: u64,
-    pub bump_ptr: u64,
-    pub bump_top: u64,
-    pub bump_floor: u64,
-    pub low_ptr: u64,
+    pub k_holes_n: u64,
+    pub k_holes: [(u64, u64); 32],
+    pub l_holes_n: u64,
+    pub l_holes: [(u64, u64); 8],
     pub fb: u64,
     pub fb_rev: u64,
     pub gate_top: u64,
@@ -67,6 +67,8 @@ pub struct Crypt {
     pub deaths_n: u64,
     pub deaths: [Death; DEATH_N],
 }
+
+const _: () = assert!(core::mem::size_of::<Crypt>() <= 4096);
 
 // init(): a fresh grave. At boot the crypt page must start empty — the
 // machine leaves all kinds of things lying around, and the morgue's book
@@ -100,11 +102,9 @@ fn seal(key: u8, bell: u64) {
     let c = unsafe { crypt_mut() };
     c.hhdm = vm::hhdm();
     c.cr3 = vm::cr3_value();
-    let (bump_ptr, bump_top, bump_floor, low_ptr) = vm::allocator();
-    c.bump_ptr = bump_ptr;
-    c.bump_top = bump_top;
-    c.bump_floor = bump_floor;
-    c.low_ptr = low_ptr;
+    let (kn, ln) = vm::seal_holes(&mut c.k_holes, &mut c.l_holes);
+    c.k_holes_n = kn as u64;
+    c.l_holes_n = ln as u64;
     c.cursor = console::cursor() as u64;
     sched::seal(&mut c.procs, &mut c.current);
     crate::seal_statics(c);
@@ -134,7 +134,9 @@ fn rise() {
         console::serial(b"phoenix: the crypt lies, no rising\n");
         boot::halt();
     }
-    vm::revive(c.hhdm, c.cr3, c.bump_ptr, c.bump_top, c.bump_floor, c.low_ptr);
+    let kn = c.k_holes_n as usize;
+    let ln = c.l_holes_n as usize;
+    vm::revive(c.hhdm, c.cr3, &c.k_holes[..kn], &c.l_holes[..ln]);
     cpu::init();
     cpu::init_pic();
     cpu::init_apic();
