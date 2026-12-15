@@ -2127,6 +2127,12 @@ pub extern "C" fn page_fault_gate(frame: *mut cpu::SwitchFrame) -> u64 {
         console::serial(b"\n");
         boot::halt();
     }
+    if unsafe { (*frame).cs } != crate::cpu::USER_CODE as u64 {
+        console::serial(b"vm: the kernel itself missed a page at rip ");
+        console::serial_num(unsafe { (*frame).rip });
+        console::serial(b"\n");
+        boot::halt();
+    }
     let slot = sched::current();
     if slot == 2 {
         console::serial(b"vm: the keeper's own page is out, no one serves\n");
