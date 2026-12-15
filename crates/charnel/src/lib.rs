@@ -57,6 +57,31 @@ impl<const CAP: usize> Holes<CAP> {
         None
     }
 
+    // take_high(): the same first-fit scan, carved from the hole's TOP
+    // instead of its bottom. MINIX alloc_mem() takes from the bottom;
+    // the kernel window takes from the top because the ground just
+    // under the memmap's ceiling is the only ground twenty boots have
+    // proven empty. The tail below the carve stays as the hole.
+    pub fn take_high(&mut self, size: u64, align: u64) -> Option<u64> {
+        if size == 0 {
+            return None;
+        }
+        for i in 0..self.n {
+            let at = (self.base[i] + self.len[i] - size) & !(align - 1);
+            if at < self.base[i] {
+                continue;
+            }
+            let rest = at - self.base[i];
+            if rest == 0 {
+                self.remove(i);
+            } else {
+                self.len[i] = rest;
+            }
+            return Some(at);
+        }
+        None
+    }
+
     // give(): free_mem(). The interval lands in order and merges with
     // the neighbour above and the neighbour below; no hole list grows
     // without a real reason.
@@ -179,6 +204,17 @@ mod tests {
         assert!(h.give(0x1000, 0x1000));
         assert!(h.give(0x3000, 0x1000) == false);
         assert_eq!(h.total(), 0x2000);
+    }
+
+    #[test]
+    fn the_high_carve_descends_from_the_ceiling() {
+        let mut h = Holes::<8>::new();
+        h.seed(0x1000, 0x5000);
+        assert_eq!(h.take_high(0x1000, 0x1000), Some(0x5000));
+        assert_eq!(h.take_high(0x1000, 0x1000), Some(0x4000));
+        assert_eq!(h.total(), 0x3000);
+        assert!(h.give(0x5000, 0x1000));
+        assert_eq!(h.take_high(0x1000, 0x1000), Some(0x5000));
     }
 
     #[test]

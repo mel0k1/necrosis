@@ -88,6 +88,11 @@ pub fn init() {
                     let hole_top = top - 0x20000;
                     if floor < hole_top {
                         FRAMES.seed(floor, hole_top - floor);
+                        crate::console::serial(b"vm: the frames walk down from ");
+                        crate::console::serial_num(hole_top);
+                        crate::console::serial(b", the fence stands at ");
+                        crate::console::serial_num(floor);
+                        crate::console::serial(b"\n");
                     }
                     LOW_FRAMES.seed(0x20_0000, LOW_LIMIT - 0x20_0000);
                     break;
@@ -204,9 +209,12 @@ pub fn use_space(cr3: u64) {
 }
 
 // alloc_frame(): a page of the kernel window, zeroed on the way out.
+// The carve descends from the hole's ceiling: the ground just under the
+// memmap's top is the only stretch every boot has proven empty, and the
+// image fence below is belt over braces.
 pub fn alloc_frame() -> Option<u64> {
     unsafe {
-        let frame = FRAMES.take(0x1000, 0x1000)?;
+        let frame = FRAMES.take_high(0x1000, 0x1000)?;
         let base = (HHDM + frame) as *mut u8;
         core::ptr::write_bytes(base, 0, 0x1000);
         Some(frame)
