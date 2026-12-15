@@ -165,6 +165,7 @@ static mut DANCE_HDR: [u8; SECTOR] = [0; SECTOR];
 static mut DANCE_BODY: [u8; SECTOR] = [0; SECTOR];
 static mut DANCE_COUNT: usize = 0;
 static mut DANCE_FOUND: bool = false;
+static mut DANCE_BODY_N: usize = 0;
 
 // Phases of the dance. Even phases post a request, odd phases read the
 // reply; the walk of a bury or an exhume branches at the book.
@@ -214,6 +215,7 @@ unsafe fn dance_start(op: u8, btype: u8, score: &Score, body: &[u8]) {
     *core::ptr::addr_of_mut!(DANCE_SCORE).as_mut().unwrap() = *score;
     *core::ptr::addr_of_mut!(DANCE_LEN).as_mut().unwrap() = body.len();
     *core::ptr::addr_of_mut!(DANCE_DONE).as_mut().unwrap() = 0;
+    *core::ptr::addr_of_mut!(DANCE_BODY_N).as_mut().unwrap() = 0;
     let dst = core::ptr::addr_of_mut!(DANCE_BODY).as_mut().unwrap();
     (*dst)[..body.len()].copy_from_slice(body);
     *core::ptr::addr_of_mut!(DANCE_PHASE).as_mut().unwrap() = P_VERSION;
@@ -277,7 +279,8 @@ unsafe fn dance_post(board4: &Board) -> bool {
         P_CLUNK => Message::Clunk { fid: 2 },
         _ => return false,
     };
-    let tag = match phase {        P_VERSION => 1,
+    let tag = match phase {
+        P_VERSION => 1,
         P_ATTACH => 2,
         P_WALK => 3,
         P_BOOK_READ => 4,
@@ -399,6 +402,20 @@ unsafe fn dance_step(board4: &Board, board5: &Board, arena: &mut Arena) {
             (*body)[done..done + data.len()].copy_from_slice(&data);
             let done = done + data.len();
             *core::ptr::addr_of_mut!(DANCE_DONE).as_mut().unwrap() = done;
+            let seen = *core::ptr::addr_of!(DANCE_BODY_N).as_ref().unwrap();
+            if seen == 0 {
+                let n = u32::from_le_bytes([(*body)[0], (*body)[1], (*body)[2], (*body)[3]])
+                    as usize;
+                if n + 4 > SECTOR {
+                    let score = *core::ptr::addr_of!(DANCE_SCORE).as_ref().unwrap();
+                    let btype = *core::ptr::addr_of!(DANCE_BTYPE).as_ref().unwrap();
+                    dance_fail(board5, btype, &score, b"the grave lies about its length");
+                    next(P_CLUNK);
+                    return;
+                }
+                *core::ptr::addr_of_mut!(DANCE_BODY_N).as_mut().unwrap() = n;
+                *core::ptr::addr_of_mut!(DANCE_LEN).as_mut().unwrap() = n + 4;
+            }
             let len = *core::ptr::addr_of!(DANCE_LEN).as_ref().unwrap();
             if done < len {
                 next(P_BODY_READ);
@@ -408,12 +425,7 @@ unsafe fn dance_step(board4: &Board, board5: &Board, arena: &mut Arena) {
                 let score = *core::ptr::addr_of!(DANCE_SCORE).as_ref().unwrap();
                 let btype = *core::ptr::addr_of!(DANCE_BTYPE).as_ref().unwrap();
                 let body = core::ptr::addr_of!(DANCE_BODY).as_ref().unwrap();
-                let n = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
-                if n + 4 > len {
-                    dance_fail(board5, btype, &score, b"the grave lies about its length");
-                    next(P_CLUNK);
-                    return;
-                }
+                let n = *core::ptr::addr_of!(DANCE_BODY_N).as_ref().unwrap();
                 let reply = encode_venti(
                     VR_READ_DISK | REPLY_FLAG,
                     btype,
@@ -464,7 +476,7 @@ unsafe fn next(phase: u8) {
 // disk_vrpc(): the sepulcher wire. Bury goes through the cache first — a
 // cache hit is a body the disk already keeps; a miss opens a dance. Exhume
 // always dances: the disk itself must speak.
-unsafe fn disk_vrpc(board5: &Board, frame: &[u8], arena: &mut Arena) {
+unsafe fn disk_vrpc(board5: &Board, frame: &[u8]) {
     let ask = match decode_venti(frame) {
         Some(ask) => ask,
         None => return,
@@ -511,7 +523,7 @@ pub extern "C" fn _ossuary_entry(_arena_addr: usize) -> ! {
             let frame = frame.to_vec();
             board5.take(&board5.req);
             unsafe {
-                disk_vrpc(board5, &frame, &mut arena);
+                disk_vrpc(board5, &frame);
             }
         } else if let Some(frame) = board.peek(&board.req) {
             board.take(&board.req);
