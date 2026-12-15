@@ -142,8 +142,8 @@ pub extern "C" fn _start() -> ! {
         boot::halt();
     }
     // The gate runs two corpses' handlers on one stack: give it four
-    // pages. Frames come up from the floor now, so the last one is the
-    // highest and the stack closes exactly on its ceiling.
+    // pages. Frames descend from the ceiling now, so the last one is
+    // the lowest and the stack opens exactly under its own four pages.
     let mut gate_base = 0u64;
     for _ in 0..4 {
         gate_base = match vm::alloc_frame() {
@@ -154,8 +154,8 @@ pub extern "C" fn _start() -> ! {
             }
         };
     }
-    cpu::set_kernel_stack(gate_base + 0x1000 + vm::hhdm());
-    GATE_TOP.store(gate_base + 0x1000 + vm::hhdm(), Ordering::Release);
+    cpu::set_kernel_stack(gate_base + 0x4000 + vm::hhdm());
+    GATE_TOP.store(gate_base + 0x4000 + vm::hhdm(), Ordering::Release);
     let call = encode_tagged(
         1,
         &Message::Version {
