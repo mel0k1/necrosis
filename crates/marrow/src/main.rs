@@ -141,7 +141,7 @@ pub extern "C" fn _start() -> ! {
     let call = encode_tagged(
         1,
         &Message::Version {
-            msize: seance::transport::MAX_MSG as u32,
+            msize: seance::transport::SPAN_MSG as u32,
             version: String::from(VERSION_9P),
         },
     );
@@ -540,19 +540,16 @@ fn session_step() {
         Some(board) => board,
         None => return,
     };
-    let bytes = match board.peek(&board.rsp) {
-        Some(bytes) => bytes.to_vec(),
-        None => {
-            // The vigil is over only when the wait gate says so: the last
-            // word of the procession, then the gravekeeper rests.
-            if REAPED.load(Ordering::Relaxed) && STEP.load(Ordering::Relaxed) == 8 {
-                console::write(b"procession: the helper is reaped, the grave is closed\n");
-                sched::sleep(0);
-            }
-            return;
+    let mut bytes = Vec::new();
+    if !board.read(&board.rsp, &mut bytes) {
+        // The vigil is over only when the wait gate says so: the last
+        // word of the procession, then the gravekeeper rests.
+        if REAPED.load(Ordering::Relaxed) && STEP.load(Ordering::Relaxed) == 8 {
+            console::write(b"procession: the helper is reaped, the grave is closed\n");
+            sched::sleep(0);
         }
-    };
-    board.take(&board.rsp);
+        return;
+    }
     let reply = match decode_reply_tagged(&bytes) {
         Some((_, reply)) => reply,
         None => {
@@ -679,29 +676,25 @@ fn helper_step() {
         Some(board) => board,
         None => return,
     };
-    let bytes = match board.peek(&board.rsp) {
-        Some(bytes) => bytes.to_vec(),
-        None => {
-            if ACOLYTE_STEP.load(Ordering::Relaxed) == 1
-                && board.req.head.load(Ordering::Acquire)
-                    == board.req.tail.load(Ordering::Acquire)
-            {
-                let call = encode_tagged(
-                    1,
-                    &Message::Version {
-                        msize: seance::transport::MAX_MSG as u32,
-                        version: String::from(VERSION_9P),
-                    },
-                );
-                if !board.post(&board.req, &call) {
-                    console::serial(b"ouija: the acolyte's first question would not land\n");
-                    boot::halt();
-                }
+    let mut bytes = Vec::new();
+    if !board.read(&board.rsp, &mut bytes) {
+        if ACOLYTE_STEP.load(Ordering::Relaxed) == 1
+            && board.req.head.load(Ordering::Acquire) == board.req.tail.load(Ordering::Acquire)
+        {
+            let call = encode_tagged(
+                1,
+                &Message::Version {
+                    msize: seance::transport::SPAN_MSG as u32,
+                    version: String::from(VERSION_9P),
+                },
+            );
+            if !board.post(&board.req, &call) {
+                console::serial(b"ouija: the acolyte's first question would not land\n");
+                boot::halt();
             }
-            return;
         }
-    };
-    board.take(&board.rsp);
+        return;
+    }
     let reply = match decode_reply_tagged(&bytes) {
         Some((_, reply)) => reply,
         None => {
@@ -808,11 +801,10 @@ fn ossuary_step() {
     {
         sched::wakeup(1);
     }
-    let bytes = match board.peek(&board.rsp) {
-        Some(bytes) => bytes.to_vec(),
-        None => return,
-    };
-    board.take(&board.rsp);
+    let mut bytes = Vec::new();
+    if !board.read(&board.rsp, &mut bytes) {
+        return;
+    }
     let reply = match seance::venti::decode_venti(&bytes) {
         Some(reply) => reply,
         None => {
@@ -1013,7 +1005,7 @@ fn summon_phantom_and_lich() {
     let call = encode_tagged(
         1,
         &Message::Version {
-            msize: seance::transport::MAX_MSG as u32,
+            msize: seance::transport::SPAN_MSG as u32,
             version: String::from(VERSION_9P),
         },
     );
@@ -1119,7 +1111,7 @@ fn summon_graft() {
     let call = encode_tagged(
         1,
         &Message::Version {
-            msize: seance::transport::MAX_MSG as u32,
+            msize: seance::transport::SPAN_MSG as u32,
             version: String::from(VERSION_9P),
         },
     );
@@ -1153,11 +1145,10 @@ fn graft_step() {
         Some(board) => board,
         None => return,
     };
-    let bytes = match board.peek(&board.rsp) {
-        Some(bytes) => bytes.to_vec(),
-        None => return,
-    };
-    board.take(&board.rsp);
+    let mut bytes = Vec::new();
+    if !board.read(&board.rsp, &mut bytes) {
+        return;
+    }
     let (_tag, reply) = match decode_reply_tagged(&bytes) {
         Some(found) => found,
         None => {
@@ -1552,12 +1543,9 @@ fn phantom_step(gated: bool) {
     };
     // The disk report comes out before the nap: the driver spoke at its
     // entry, and the first dispatch prints what it said.
-    let frame = match board.peek(&board.rsp) {
-        Some(frame) => frame.to_vec(),
-        None => vec![],
-    };
+    let mut frame = Vec::new();
+    board.read(&board.rsp, &mut frame);
     if !frame.is_empty() {
-        board.take(&board.rsp);
         if frame[0] == b'D' {
             DISK_SAID.store(true, Ordering::Release);
             let sectors = bell_of(&frame);
@@ -1678,13 +1666,10 @@ fn sep_step() {
         Some(board) => board,
         None => return,
     };
-    let bytes = match board.peek(&board.rsp) {
-        Some(bytes) => bytes.to_vec(),
-        None => {
-            return;
-        }
-    };
-    board.take(&board.rsp);
+    let mut bytes = Vec::new();
+    if !board.read(&board.rsp, &mut bytes) {
+        return;
+    }
     let reply = match seance::venti::decode_venti(&bytes) {
         Some(reply) => reply,
         None => {

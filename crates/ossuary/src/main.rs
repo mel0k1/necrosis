@@ -4,6 +4,7 @@
 extern crate alloc;
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -227,7 +228,7 @@ unsafe fn dance_post(board4: &Board) -> bool {
     let phase = *core::ptr::addr_of!(DANCE_PHASE).as_ref().unwrap();
     let ask: Message = match phase {
         P_VERSION => Message::Version {
-            msize: seance::transport::MAX_MSG as u32,
+            msize: seance::transport::SPAN_MSG as u32,
             version: String::from(VERSION_9P),
         },
         P_ATTACH => Message::Attach {
@@ -304,11 +305,10 @@ unsafe fn dance_step(board4: &Board, board5: &Board, arena: &mut Arena) {
         }
         return;
     }
-    let bytes = match board4.peek(&board4.rsp) {
-        Some(bytes) => bytes.to_vec(),
-        None => return,
-    };
-    board4.take(&board4.rsp);
+    let mut bytes = Vec::new();
+    if !board4.read(&board4.rsp, &mut bytes) {
+        return;
+    }
     let (tag, reply) = match decode_reply_tagged(&bytes) {
         Some(found) => found,
         None => return,
@@ -519,44 +519,51 @@ pub extern "C" fn _ossuary_entry(_arena_addr: usize) -> ! {
             unsafe {
                 dance_step(board4, board5, &mut arena);
             }
-        } else if let Some(frame) = board5.peek(&board5.req) {
-            let frame = frame.to_vec();
-            board5.take(&board5.req);
-            unsafe {
-                disk_vrpc(board5, &frame);
-            }
-        } else if let Some(frame) = board.peek(&board.req) {
-            board.take(&board.req);
-            let ask = match decode_venti(&frame) {
-                Some(ask) => ask,
-                None => {
-                    unsafe {
-                        asm!("int 0x80");
-                    }
-                    continue;
+        } else {
+            let mut frame = Vec::new();
+            if board5.read(&board5.req, &mut frame) {
+                unsafe {
+                    disk_vrpc(board5, &frame);
                 }
-            };
-            match ask.op {
-                VR_WRITE => {
-                    let score = unsafe { arena.bury(&ask.data) };
-                    let reply = encode_venti(VR_WRITE | REPLY_FLAG, ask.btype, &score, &[]);
-                    board.post(&board.rsp, &reply);
-                }
-                VR_READ => {
-                    let body = unsafe { arena.exhume(&ask.score) };
-                    let reply = match body {
-                        Some(body) => {
-                            encode_venti(VR_READ | REPLY_FLAG, ask.btype, &ask.score, body)
+            } else {
+                let mut frame = Vec::new();
+                if board.read(&board.req, &mut frame) {
+                    let ask = match decode_venti(&frame) {
+                        Some(ask) => ask,
+                        None => {
+                            unsafe {
+                                asm!("int 0x80");
+                            }
+                            continue;
                         }
-                        None => encode_venti(VR_FAIL | REPLY_FLAG, ask.btype, &ask.score, b"no such body"),
                     };
-                    board.post(&board.rsp, &reply);
+                    match ask.op {
+                        VR_WRITE => {
+                            let score = unsafe { arena.bury(&ask.data) };
+                            let reply =
+                                encode_venti(VR_WRITE | REPLY_FLAG, ask.btype, &score, &[]);
+                            board.post(&board.rsp, &reply);
+                        }
+                        VR_READ => {
+                            let body = unsafe { arena.exhume(&ask.score) };
+                            let reply = match body {
+                                Some(body) => {
+                                    encode_venti(VR_READ | REPLY_FLAG, ask.btype, &ask.score, body)
+                                }
+                                None => {
+                                    encode_venti(VR_FAIL | REPLY_FLAG, ask.btype, &ask.score, b"no such body")
+                                }
+                            };
+                            board.post(&board.rsp, &reply);
+                        }
+                        VR_SYNC => {
+                            let reply =
+                                encode_venti(VR_SYNC | REPLY_FLAG, ask.btype, &ask.score, &[]);
+                            board.post(&board.rsp, &reply);
+                        }
+                        _ => {}
+                    }
                 }
-                VR_SYNC => {
-                    let reply = encode_venti(VR_SYNC | REPLY_FLAG, ask.btype, &ask.score, &[]);
-                    board.post(&board.rsp, &reply);
-                }
-                _ => {}
             }
         }
         unsafe {

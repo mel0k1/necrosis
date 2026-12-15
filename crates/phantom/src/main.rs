@@ -359,7 +359,7 @@ fn forget(fid: u32) {
 fn serve(disk: &mut Disk, msg: &Message) -> Message {
     match msg {
         Message::Version { .. } => Message::Version {
-            msize: seance::transport::MAX_MSG as u32,
+            msize: seance::transport::SPAN_MSG as u32,
             version: String::from(VERSION_9P),
         },
         Message::Attach { fid, .. } => {
@@ -481,12 +481,14 @@ pub extern "C" fn _phantom_entry(board_addr: usize) -> ! {
     net::wire_up(&board);
     let mut extended = false;
     loop {
-        let code = board
-            .peek(&board.req)
-            .and_then(|frame| if frame.is_empty() { None } else { Some(frame[0]) });
-        if let Some(code) = code {
-            board.take(&board.req);
-            if code == 0xE0 {
+    let mut frame = Vec::new();
+    let code = if board.read(&board.req, &mut frame) && !frame.is_empty() {
+        Some(frame[0])
+    } else {
+        None
+    };
+    if let Some(code) = code {
+        if code == 0xE0 {
                 extended = true;
             } else if extended {
                 extended = false;
@@ -506,9 +508,8 @@ pub extern "C" fn _phantom_entry(board_addr: usize) -> ! {
                 }
             }
         }
-        if let Some(frame) = file_board.peek(&file_board.req) {
-            let frame = frame.to_vec();
-            file_board.take(&file_board.req);
+        let mut frame = Vec::new();
+        if file_board.read(&file_board.req, &mut frame) {
             if let Some((tag, msg)) = decode_request_tagged(&frame) {
                 let reply = match disk.as_mut() {
                     Some(disk) => serve(disk, &msg),

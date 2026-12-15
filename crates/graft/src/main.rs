@@ -10,7 +10,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::panic::PanicInfo;
 
-use seance::transport::{Board, MAX_MSG};
+use seance::transport::{Board, SPAN_MSG};
 use seance::{decode_request_tagged, encode_tagged, Message, VERSION_9P};
 
 mod font;
@@ -597,7 +597,7 @@ fn push_num(out: &mut Vec<u8>, v: u32) {
 fn serve(msg: &Message) -> Message {
     match msg {
         Message::Version { .. } => Message::Version {
-            msize: MAX_MSG as u32,
+            msize: SPAN_MSG as u32,
             version: String::from(VERSION_9P),
         },
         Message::Attach { fid, .. } => Message::Attach {
@@ -989,19 +989,16 @@ pub extern "C" fn _graft_entry(board_addr: usize) -> ! {
     wake_screen();
     let board = unsafe { &*(board_addr as *const Board) };
     loop {
-        let frame = match board.peek(&board.req) {
-            Some(frame) => frame.to_vec(),
-            None => vec![],
-        };
-        if !frame.is_empty() {
+        let mut frame = Vec::new();
+        if board.read(&board.req, &mut frame) && !frame.is_empty() {
             if let Some((tag, msg)) = decode_request_tagged(&frame) {
                 let reply = serve(&msg);
                 let bytes = encode_tagged(tag, &reply);
-                if board.post(&board.rsp, &bytes) {
-                    board.take(&board.req);
+                while !board.post(&board.rsp, &bytes) {
+                    unsafe {
+                        asm!("int 0x80");
+                    }
                 }
-            } else {
-                board.take(&board.req);
             }
         }
         unsafe {

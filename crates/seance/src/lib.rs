@@ -136,7 +136,8 @@ pub fn decode(data: &[u8]) -> Option<Message> {
 
 pub fn encode_tagged(tag: u16, msg: &Message) -> Vec<u8> {
     let body = encode(msg);
-    let mut out = Vec::with_capacity(body.len() + 2);
+    let mut out = Vec::with_capacity(body.len() + 6);
+    put_u32(&mut out, (body.len() + 6) as u32);
     out.push(body[0]);
     put_u16(&mut out, tag);
     out.extend_from_slice(&body[1..]);
@@ -145,6 +146,9 @@ pub fn encode_tagged(tag: u16, msg: &Message) -> Vec<u8> {
 
 pub fn decode_tagged(data: &[u8]) -> Option<(u16, Message)> {
     let mut r = Reader { data, pos: 0 };
+    if r.u32()? as usize != data.len() {
+        return None;
+    }
     let kind = r.u8()?;
     let tag = r.u16()?;
     let msg = parse(kind, &mut r, Mode::Request)?;
@@ -166,6 +170,9 @@ pub fn decode_request(data: &[u8]) -> Option<Message> {
 
 pub fn decode_request_tagged(data: &[u8]) -> Option<(u16, Message)> {
     let mut r = Reader { data, pos: 0 };
+    if r.u32()? as usize != data.len() {
+        return None;
+    }
     let kind = r.u8()?;
     let tag = r.u16()?;
     let msg = parse(kind, &mut r, Mode::Request)?;
@@ -187,6 +194,9 @@ pub fn decode_reply(data: &[u8]) -> Option<Message> {
 
 pub fn decode_reply_tagged(data: &[u8]) -> Option<(u16, Message)> {
     let mut r = Reader { data, pos: 0 };
+    if r.u32()? as usize != data.len() {
+        return None;
+    }
     let kind = r.u8()?;
     let tag = r.u16()?;
     let msg = parse(kind, &mut r, Mode::Reply)?;
@@ -463,6 +473,18 @@ mod tests {
     }
 
     #[test]
+    fn tagged_frames_carry_their_size() {
+        let msg = Message::ReadReply { data: vec![3; 40] };
+        let bytes = encode_tagged(6, &msg);
+        let size = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        assert_eq!(size, bytes.len());
+        assert_eq!(decode_reply_tagged(&bytes), Some((6, msg)));
+        let mut lying = bytes.clone();
+        lying[0] += 1;
+        assert_eq!(decode_reply_tagged(&lying), None);
+    }
+
+    #[test]
     fn truncated_input_fails() {
         let bytes = encode(&Message::Clunk { fid: 7 });
         assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
@@ -484,18 +506,16 @@ mod tests {
             assert!(board.post(&board.req, &frame));
         }
         assert!(board.post(&board.req, &frame) == false);
-        let seen = board.peek(&board.req).unwrap().to_vec();
+        let mut seen = Vec::new();
+        assert!(board.read(&board.req, &mut seen));
         assert_eq!(decode_tagged(&seen), Some((3, Message::Clunk { fid: 2 })));
-        board.take(&board.req);
-        for _ in 1..transport::SLOT_COUNT {
-            board.take(&board.req);
-        }
-        assert!(board.peek(&board.req).is_none());
+        while board.read(&board.req, &mut seen) {}
+        assert!(board.read(&board.req, &mut seen) == false);
         let reply = encode_tagged(3, &Message::Error {
             text: String::from("hush"),
         });
         assert!(board.post(&board.rsp, &reply));
-        let seen = board.peek(&board.rsp).unwrap().to_vec();
+        assert!(board.read(&board.rsp, &mut seen));
         assert_eq!(
             decode_tagged(&seen),
             Some((
@@ -505,7 +525,31 @@ mod tests {
                 }
             ))
         );
-        board.take(&board.rsp);
+        assert!(board.read(&board.rsp, &mut seen) == false);
+    }
+
+    #[test]
+    fn frames_longer_than_a_slot_travel_in_chains() {
+        let mut place = [0u8; 4096];
+        let board: &mut transport::Board = unsafe { &mut *(place.as_mut_ptr() as *mut _) };
+        board.init();
+        let mut body = Vec::new();
+        for i in 0..700u32 {
+            body.push((i % 251) as u8);
+        }
+        assert!(body.len() > transport::MAX_MSG);
+        assert!(board.post(&board.req, &body));
+        let mut back = Vec::new();
+        assert!(board.read(&board.req, &mut back));
+        assert_eq!(back, body);
+        assert!(board.read(&board.req, &mut back) == false);
+        let full = vec![7u8; transport::SPAN_MSG];
+        assert!(board.post(&board.req, &full));
+        assert!(board.post(&board.req, &full) == false);
+        let mut drained = Vec::new();
+        assert!(board.read(&board.req, &mut drained));
+        assert_eq!(drained, full);
+        assert!(board.read(&board.req, &mut drained) == false);
     }
 
     #[test]
@@ -513,7 +557,7 @@ mod tests {
         let mut place = [0u8; 4096];
         let board: &mut transport::Board = unsafe { &mut *(place.as_mut_ptr() as *mut _) };
         board.init();
-        let big = vec![0u8; transport::MAX_MSG + 1];
+        let big = vec![0u8; transport::SPAN_MSG + 1];
         assert!(board.post(&board.req, &big) == false);
     }
 }

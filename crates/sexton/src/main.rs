@@ -5,11 +5,12 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec;
+use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::panic::PanicInfo;
 
-use seance::transport::{Board, MAX_MSG};
+use seance::transport::{Board, SPAN_MSG};
 use seance::{decode_request_tagged, encode_tagged, Message, VERSION_9P};
 
 const EPITAPH: &str = "necrosis requiem 1.3\nthe corpse breathes on its own\nmarrow speaks with the dead in 9P2000\nsexton keeps the graveyard\n";
@@ -77,7 +78,7 @@ fn forget(fid: u32) {
 fn serve(msg: &Message) -> Message {
     match msg {
         Message::Version { .. } => Message::Version {
-            msize: MAX_MSG as u32,
+            msize: SPAN_MSG as u32,
             version: String::from(VERSION_9P),
         },
         Message::Attach { fid, .. } => Message::Attach {
@@ -160,11 +161,8 @@ pub extern "C" fn _sexton_entry(board_addr: usize) -> ! {
     let board = unsafe { &*(board_addr as *const Board) };
     let is_helper = board_addr as u64 != BOARD_ADDR;
     loop {
-        let frame = match board.peek(&board.req) {
-            Some(frame) => frame.to_vec(),
-            None => vec![],
-        };
-        if !frame.is_empty() {
+        let mut frame = Vec::new();
+        if board.read(&board.req, &mut frame) && !frame.is_empty() {
             if let Some((tag, msg)) = decode_request_tagged(&frame) {
                 let file = match &msg {
                     Message::Read { fid, .. } => Some(recall(*fid)),
@@ -172,26 +170,26 @@ pub extern "C" fn _sexton_entry(board_addr: usize) -> ! {
                 };
                 let reply = serve(&msg);
                 let bytes = encode_tagged(tag, &reply);
-                if board.post(&board.rsp, &bytes) {
-                    board.take(&board.req);
+                while !board.post(&board.rsp, &bytes) {
                     unsafe {
-                        *core::ptr::addr_of_mut!(REPLIES).as_mut().unwrap() += 1;
-                    }
-                    // The procession read is the gravekeeper's own bell: the
-                    // corpse calls the spawn gate from ring 3 and reads its
-                    // child's slot in rax.
-                    if file == Some(FILE_PROCESSION) {
-                        let child: u64;
-                        unsafe {
-                            asm!("int 0x81", out("rax") child, in("rdi") 1u64);
-                        }
-                        unsafe {
-                            *core::ptr::addr_of_mut!(CHILD).as_mut().unwrap() = child as usize;
-                        }
+                        asm!("int 0x80");
                     }
                 }
-            } else {
-                board.take(&board.req);
+                unsafe {
+                    *core::ptr::addr_of_mut!(REPLIES).as_mut().unwrap() += 1;
+                }
+                // The procession read is the gravekeeper's own bell: the
+                // corpse calls the spawn gate from ring 3 and reads its
+                // child's slot in rax.
+                if file == Some(FILE_PROCESSION) {
+                    let child: u64;
+                    unsafe {
+                        asm!("int 0x81", out("rax") child, in("rdi") 1u64);
+                    }
+                    unsafe {
+                        *core::ptr::addr_of_mut!(CHILD).as_mut().unwrap() = child as usize;
+                    }
+                }
             }
         } else {
             let replies = unsafe { *core::ptr::addr_of!(REPLIES).as_ref().unwrap() };
