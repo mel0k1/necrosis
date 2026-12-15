@@ -805,7 +805,7 @@ fn helper_step() {
             console::serial(b"procession: the acolyte said something else at step ");
             console::serial_num(ACOLYTE_STEP.load(Ordering::Relaxed));
             console::serial(b" kind ");
-            console::serial_num(match reply {
+            console::serial_num(match &reply {
                 Message::Version { .. } => 1,
                 Message::Attach { .. } => 2,
                 Message::Walk { .. } => 3,
