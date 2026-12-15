@@ -21,8 +21,8 @@ born = 1987
 died = 2000
 license = "BSD-3-Clause"
 url = "https://www.minix3.org"
-organ = "microkernel layout"
-recipient = "marrow"
+organ = "microkernel layout, the hole list of mm/alloc.c: first fit from the bottom, merge on the return (modeled in Rust)"
+recipient = "marrow, charnel"
 
 [unix-v6]
 name = "Research Unix Sixth Edition"
@@ -30,7 +30,7 @@ born = 1975
 died = 1979
 license = "BSD-3-Clause"
 url = "https://tuhs.org"
-organ = "boot sequence, process table (rund/swtch/sleep/wakeup), clock tick and alarms, fork exit and wait"
+organ = "boot sequence, process table (rund/swtch/sleep/wakeup), clock tick and alarms, fork exit and wait, the swapper trading pages with the disk"
 recipient = "requiem, marrow, lich, clock, procession"
 
 [inferno]
@@ -83,6 +83,7 @@ organ = "8x8 font"
 recipient = "marrow"
 
 [pedigree]
+charnel = "minix1"
 marrow = "minix1, unix-v6, templeos"
 seance = "plan9, mach, keykos-eros"
 ouija = "plan9, mach"

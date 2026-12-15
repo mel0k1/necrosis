@@ -21,6 +21,7 @@ ALLOWED = {
 # donor yet; Graft rose in requiem 1.4, carrying the rio window system.
 ORGANS = {
     "marrow",
+    "charnel",
     "seance",
     "ouija",
     "sexton",
