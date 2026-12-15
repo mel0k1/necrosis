@@ -71,6 +71,7 @@ fn role_name(role: u64) -> &'static [u8] {
         sched::ROLE_OSSUARY => b"ossuary",
         sched::ROLE_PHANTOM => b"phantom",
         sched::ROLE_ACOLYTE => b"acolyte",
+        sched::ROLE_GRAFT => b"graft",
         _ => b"none",
     }
 }

@@ -1791,7 +1791,8 @@ fn sep_step() {
     }
 }
 
-fn sep_refused(reply: &seance::venti::VentiFrame) {    console::write(b"sepulcher: the crypt refuses: ");
+fn sep_refused(reply: &seance::venti::VentiFrame) {
+    console::write(b"sepulcher: the crypt refuses: ");
     console::write(&reply.data);
     console::write(b"\n");
     boot::halt();
