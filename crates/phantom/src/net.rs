@@ -185,7 +185,7 @@ impl Ring {
 
     fn used_at(&self) -> usize {
         let avail = self.avail_at();
-        ((avail + 6 + 2 * self.qnum as usize) + 0xfff) & !0xfff
+        ((avail + 4 + 2 * self.qnum as usize) + 0xfff) & !0xfff
     }
 
     fn used_idx(&self) -> *const u16 {

@@ -213,7 +213,7 @@ impl Disk {
             core::ptr::write_volatile(avail_idx, idx.wrapping_add(1));
             outw(self.bar + 0x10, 0);
 
-            let used_base = ((avail_base + 6 + 2 * self.qnum as usize) + 0xfff) & !0xfff;
+            let used_base = ((avail_base + 4 + 2 * self.qnum as usize) + 0xfff) & !0xfff;
             let used_idx = self.queue_off(used_base + 2) as *const u16;
     // A polled driver waits, but not forever: a device that never
     // completes is an error, and the answer must say no.
