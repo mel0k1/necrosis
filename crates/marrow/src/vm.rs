@@ -42,8 +42,17 @@ pub const STACK_PAGES: u64 = 8;
 
 static mut BUMP_TOP: u64 = 0;
 static mut BUMP_PTR: u64 = 0;
+static mut BUMP_FLOOR: u64 = 0;
 static mut HHDM: u64 = 0;
 static mut CR3: u64 = 0;
+
+extern "C" {
+    static __image_end: u8;
+}
+
+fn image_end_vma() -> u64 {
+    unsafe { core::ptr::addr_of!(__image_end) as usize as u64 }
+}
 
 pub fn init() {
     unsafe {
@@ -63,6 +72,17 @@ pub fn init() {
                 if top > bottom {
                     BUMP_TOP = top;
                     BUMP_PTR = top - 0x20000;
+                    BUMP_FLOOR = top - 0x100_0000;
+                    if let Some((physical, vbase)) = boot::kernel_address() {
+                        let end = physical + (image_end_vma() - vbase);
+                        let end = (end + 0xfff) & !0xfff;
+                        if end > BUMP_FLOOR && end < BUMP_TOP {
+                            BUMP_FLOOR = end;
+                        }
+                    }
+                    if BUMP_FLOOR > BUMP_PTR - 0x1_0000 {
+                        BUMP_FLOOR = BUMP_TOP - 0x10_0000;
+                    }
                     break;
                 }
             }
@@ -103,6 +123,7 @@ pub fn amnesia() {
         CR3 = 0;
         BUMP_PTR = 0;
         BUMP_TOP = 0;
+        BUMP_FLOOR = 0;
         LOW_PTR = 0;
     }
 }
@@ -110,12 +131,13 @@ pub fn amnesia() {
 // revive(): the rise. The statics walk back from the crypt, then CR3 is
 // loaded in earnest — the new marrow must not inherit the dead one's TLB
 // shadows. NXE is armed again, as at birth.
-pub fn revive(hhdm: u64, cr3: u64, bump_ptr: u64, bump_top: u64, low_ptr: u64) {
+pub fn revive(hhdm: u64, cr3: u64, bump_ptr: u64, bump_top: u64, bump_floor: u64, low_ptr: u64) {
     unsafe {
         HHDM = hhdm;
         CR3 = cr3;
         BUMP_PTR = bump_ptr;
         BUMP_TOP = bump_top;
+        BUMP_FLOOR = bump_floor;
         LOW_PTR = low_ptr;
         asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
         let efer = msr_read(0xc000_0080);
@@ -166,14 +188,19 @@ pub fn use_space(cr3: u64) {
     }
 }
 
-pub fn allocator() -> (u64, u64, u64) {
-    unsafe { (BUMP_PTR, BUMP_TOP, LOW_PTR) }
+pub fn allocator() -> (u64, u64, u64, u64) {
+    unsafe { (BUMP_PTR, BUMP_TOP, BUMP_FLOOR, LOW_PTR) }
 }
 
 pub fn alloc_frame() -> Option<u64> {
     unsafe {
         let next = BUMP_PTR.checked_sub(0x1000)?;
-        if next < BUMP_TOP - 0x10_0000 {
+        let floor = if BUMP_FLOOR == 0 {
+            BUMP_TOP - 0x10_0000
+        } else {
+            BUMP_FLOOR
+        };
+        if next < floor {
             return None;
         }
         BUMP_PTR = next;

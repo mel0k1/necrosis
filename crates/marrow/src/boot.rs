@@ -71,6 +71,19 @@ static MEMMAP_REQUEST: MemmapRequest = MemmapRequest {
     response: AtomicPtr::new(ptr::null_mut()),
 };
 
+#[used]
+#[link_section = ".limine_requests"]
+static KERNEL_ADDRESS_REQUEST: KernelAddressRequest = KernelAddressRequest {
+    id: [
+        0xc7b1dd30df4c8b88,
+        0x0a82e883a194f07b,
+        0x71ba76863cc55f63,
+        0xb2644a48c516a487,
+    ],
+    revision: 0,
+    response: AtomicPtr::new(ptr::null_mut()),
+};
+
 #[repr(C)]
 struct U64Request {
     id: [u64; 4],
@@ -89,6 +102,20 @@ struct MemmapRequest {
     id: [u64; 4],
     revision: u64,
     response: AtomicPtr<MemmapResponse>,
+}
+
+#[repr(C)]
+struct KernelAddressRequest {
+    id: [u64; 4],
+    revision: u64,
+    response: AtomicPtr<KernelAddressResponse>,
+}
+
+#[repr(C)]
+struct KernelAddressResponse {
+    revision: u64,
+    physical_base: u64,
+    virtual_base: u64,
 }
 
 #[repr(C)]
@@ -113,6 +140,17 @@ pub fn hhdm() -> Option<u64> {
         return None;
     }
     unsafe { Some((*response).value) }
+}
+
+pub fn kernel_address() -> Option<(u64, u64)> {
+    let response = KERNEL_ADDRESS_REQUEST.response.load(Ordering::Acquire);
+    if response.is_null() {
+        return None;
+    }
+    unsafe {
+        let r = &*response;
+        Some((r.physical_base, r.virtual_base))
+    }
 }
 
 pub fn memmap() -> Option<&'static MemmapResponse> {

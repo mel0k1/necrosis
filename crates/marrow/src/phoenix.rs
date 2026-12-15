@@ -45,6 +45,7 @@ pub struct Crypt {
     pub cr3: u64,
     pub bump_ptr: u64,
     pub bump_top: u64,
+    pub bump_floor: u64,
     pub low_ptr: u64,
     pub fb: u64,
     pub fb_rev: u64,
@@ -99,9 +100,10 @@ fn seal(key: u8, bell: u64) {
     let c = unsafe { crypt_mut() };
     c.hhdm = vm::hhdm();
     c.cr3 = vm::cr3_value();
-    let (bump_ptr, bump_top, low_ptr) = vm::allocator();
+    let (bump_ptr, bump_top, bump_floor, low_ptr) = vm::allocator();
     c.bump_ptr = bump_ptr;
     c.bump_top = bump_top;
+    c.bump_floor = bump_floor;
     c.low_ptr = low_ptr;
     c.cursor = console::cursor() as u64;
     sched::seal(&mut c.procs, &mut c.current);
@@ -132,7 +134,7 @@ fn rise() {
         console::serial(b"phoenix: the crypt lies, no rising\n");
         boot::halt();
     }
-    vm::revive(c.hhdm, c.cr3, c.bump_ptr, c.bump_top, c.low_ptr);
+    vm::revive(c.hhdm, c.cr3, c.bump_ptr, c.bump_top, c.bump_floor, c.low_ptr);
     cpu::init();
     cpu::init_pic();
     cpu::init_apic();

@@ -43,6 +43,10 @@ SECTIONS
         *(COMMON)
     } :data
 
+    . = ALIGN(4096);
+
+    __image_end = .;
+
     /DISCARD/ : {
         *(.eh_frame*)
         *(.note .note.*)
