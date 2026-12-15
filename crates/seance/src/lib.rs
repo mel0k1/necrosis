@@ -14,11 +14,21 @@ const T_ERROR: u8 = 107;
 const T_VERSION: u8 = 100;
 const T_ATTACH: u8 = 104;
 const T_WALK: u8 = 110;
+const T_FLUSH: u8 = 108;
+const R_FLUSH: u8 = 109;
+const T_OPEN: u8 = 112;
+const R_OPEN: u8 = 113;
+const T_CREATE: u8 = 114;
+const R_CREATE: u8 = 115;
 const T_READ: u8 = 116;
 const R_READ: u8 = 117;
 const T_WRITE: u8 = 118;
 const R_WRITE: u8 = 119;
 const T_CLUNK: u8 = 120;
+const T_STAT: u8 = 124;
+const R_STAT: u8 = 125;
+const T_WSTAT: u8 = 126;
+const R_WSTAT: u8 = 127;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
@@ -59,6 +69,59 @@ pub enum Message {
     Clunk {
         fid: u32,
     },
+    Flush {
+        oldtag: u16,
+    },
+    FlushReply,
+    Open {
+        fid: u32,
+        mode: u8,
+    },
+    OpenReply {
+        qid: Qid,
+        iounit: u32,
+    },
+    Create {
+        fid: u32,
+        name: String,
+        mode: u8,
+        perm: u32,
+    },
+    CreateReply {
+        qid: Qid,
+        iounit: u32,
+    },
+    Stat {
+        fid: u32,
+    },
+    StatReply {
+        stat: Dir,
+    },
+    Wstat {
+        fid: u32,
+        stat: Dir,
+    },
+    WstatReply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Qid {
+    pub typ: u8,
+    pub vers: u32,
+    pub path: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dir {
+    pub qid: Qid,
+    pub mode: u32,
+    pub atime: u32,
+    pub mtime: u32,
+    pub length: u64,
+    pub name: String,
+    pub uid: String,
+    pub gid: String,
+    pub muid: String,
 }
 
 pub fn encode(msg: &Message) -> Vec<u8> {
@@ -119,6 +182,56 @@ pub fn encode(msg: &Message) -> Vec<u8> {
         Message::Clunk { fid } => {
             put_u8(&mut out, T_CLUNK);
             put_u32(&mut out, *fid);
+        }
+        Message::Flush { oldtag } => {
+            put_u8(&mut out, T_FLUSH);
+            put_u16(&mut out, *oldtag);
+        }
+        Message::FlushReply => {
+            put_u8(&mut out, R_FLUSH);
+        }
+        Message::Open { fid, mode } => {
+            put_u8(&mut out, T_OPEN);
+            put_u32(&mut out, *fid);
+            put_u8(&mut out, *mode);
+        }
+        Message::OpenReply { qid, iounit } => {
+            put_u8(&mut out, R_OPEN);
+            put_qid(&mut out, qid);
+            put_u32(&mut out, *iounit);
+        }
+        Message::Create {
+            fid,
+            name,
+            mode,
+            perm,
+        } => {
+            put_u8(&mut out, T_CREATE);
+            put_u32(&mut out, *fid);
+            put_str(&mut out, name);
+            put_u8(&mut out, *mode);
+            put_u32(&mut out, *perm);
+        }
+        Message::CreateReply { qid, iounit } => {
+            put_u8(&mut out, R_CREATE);
+            put_qid(&mut out, qid);
+            put_u32(&mut out, *iounit);
+        }
+        Message::Stat { fid } => {
+            put_u8(&mut out, T_STAT);
+            put_u32(&mut out, *fid);
+        }
+        Message::StatReply { stat } => {
+            put_u8(&mut out, R_STAT);
+            put_dir(&mut out, stat);
+        }
+        Message::Wstat { fid, stat } => {
+            put_u8(&mut out, T_WSTAT);
+            put_u32(&mut out, *fid);
+            put_dir(&mut out, stat);
+        }
+        Message::WstatReply => {
+            put_u8(&mut out, R_WSTAT);
         }
     }
     out
@@ -273,6 +386,72 @@ fn parse(kind: u8, r: &mut Reader, mode: Mode) -> Option<Message> {
             Mode::Request => return None,
         },
         T_CLUNK => Message::Clunk { fid: r.u32()? },
+        T_FLUSH => match mode {
+            Mode::Request => Message::Flush { oldtag: r.u16()? },
+            Mode::Reply => return None,
+        },
+        R_FLUSH => match mode {
+            Mode::Reply => Message::FlushReply,
+            Mode::Request => return None,
+        },
+        T_OPEN => match mode {
+            Mode::Request => Message::Open {
+                fid: r.u32()?,
+                mode: r.u8()?,
+            },
+            Mode::Reply => return None,
+        },
+        R_OPEN => match mode {
+            Mode::Reply => Message::OpenReply {
+                qid: parse_qid(r)?,
+                iounit: r.u32()?,
+            },
+            Mode::Request => return None,
+        },
+        T_CREATE => match mode {
+            Mode::Request => {
+                let fid = r.u32()?;
+                let name = r.str()?;
+                let open_mode = r.u8()?;
+                let perm = r.u32()?;
+                Message::Create {
+                    fid,
+                    name,
+                    mode: open_mode,
+                    perm,
+                }
+            }
+            Mode::Reply => return None,
+        },
+        R_CREATE => match mode {
+            Mode::Reply => Message::CreateReply {
+                qid: parse_qid(r)?,
+                iounit: r.u32()?,
+            },
+            Mode::Request => return None,
+        },
+        T_STAT => match mode {
+            Mode::Request => Message::Stat { fid: r.u32()? },
+            Mode::Reply => return None,
+        },
+        R_STAT => match mode {
+            Mode::Reply => Message::StatReply {
+                stat: parse_dir(r)?,
+            },
+            Mode::Request => return None,
+        },
+        T_WSTAT => match mode {
+            Mode::Request => {
+                let fid = r.u32()?;
+                let stat = parse_dir(r)?;
+                Message::Wstat { fid, stat }
+            }
+            Mode::Reply => return None,
+        },
+        R_WSTAT => match mode {
+            Mode::Reply => Message::WstatReply,
+            Mode::Request => return None,
+        },
         _ => return None,
     };
     Some(msg)
@@ -340,6 +519,68 @@ fn put_u64(buf: &mut Vec<u8>, value: u64) {
 fn put_str(buf: &mut Vec<u8>, s: &str) {
     put_u16(buf, s.len() as u16);
     buf.extend_from_slice(s.as_bytes());
+}
+
+fn put_qid(buf: &mut Vec<u8>, qid: &Qid) {
+    put_u8(buf, qid.typ);
+    put_u32(buf, qid.vers);
+    put_u64(buf, qid.path);
+}
+
+fn parse_qid(r: &mut Reader) -> Option<Qid> {
+    Some(Qid {
+        typ: r.u8()?,
+        vers: r.u32()?,
+        path: r.u64()?,
+    })
+}
+
+fn put_dir(buf: &mut Vec<u8>, dir: &Dir) {
+    let mut body = Vec::new();
+    put_u16(&mut body, 0);
+    put_u32(&mut body, 0);
+    put_qid(&mut body, &dir.qid);
+    put_u32(&mut body, dir.mode);
+    put_u32(&mut body, dir.atime);
+    put_u32(&mut body, dir.mtime);
+    put_u64(&mut body, dir.length);
+    put_str(&mut body, &dir.name);
+    put_str(&mut body, &dir.uid);
+    put_str(&mut body, &dir.gid);
+    put_str(&mut body, &dir.muid);
+    put_u16(buf, body.len() as u16);
+    buf.extend_from_slice(&body);
+}
+
+fn parse_dir(r: &mut Reader) -> Option<Dir> {
+    let n = r.u16()? as usize;
+    let body = r.bytes(n)?;
+    let mut s = Reader { data: body, pos: 0 };
+    let _typ = s.u16()?;
+    let _dev = s.u32()?;
+    let qid = parse_qid(&mut s)?;
+    let mode = s.u32()?;
+    let atime = s.u32()?;
+    let mtime = s.u32()?;
+    let length = s.u64()?;
+    let name = s.str()?;
+    let uid = s.str()?;
+    let gid = s.str()?;
+    let muid = s.str()?;
+    if s.pos != body.len() {
+        return None;
+    }
+    Some(Dir {
+        qid,
+        mode,
+        atime,
+        mtime,
+        length,
+        name,
+        uid,
+        gid,
+        muid,
+    })
 }
 
 #[cfg(test)]
@@ -452,6 +693,75 @@ mod tests {
     #[test]
     fn clunk_roundtrip() {
         roundtrip(Message::Clunk { fid: 4 });
+    }
+
+    #[test]
+    fn flush_roundtrip() {
+        roundtrip(Message::Flush { oldtag: 9 });
+    }
+
+    fn epitaph_dir() -> Dir {
+        Dir {
+            qid: Qid {
+                typ: 0,
+                vers: 0,
+                path: 1,
+            },
+            mode: 0o444,
+            atime: 0,
+            mtime: 0,
+            length: 84,
+            name: String::from("epitaph"),
+            uid: String::from("necromancer"),
+            gid: String::from("graveyard"),
+            muid: String::from("necromancer"),
+        }
+    }
+
+    #[test]
+    fn stat_roundtrips() {
+        roundtrip(Message::Stat { fid: 3 });
+        roundtrip(Message::Wstat {
+            fid: 3,
+            stat: epitaph_dir(),
+        });
+    }
+
+    #[test]
+    fn open_reply_roundtrip() {
+        let msg = Message::OpenReply {
+            qid: Qid {
+                typ: 0x80,
+                vers: 3,
+                path: 9,
+            },
+            iounit: 240,
+        };
+        let bytes = encode_tagged(2, &msg);
+        assert_eq!(decode_reply_tagged(&bytes), Some((2, msg)));
+    }
+
+    #[test]
+    fn stat_directions_are_strict() {
+        let req = encode_tagged(4, &Message::Stat { fid: 2 });
+        assert_eq!(
+            decode_request_tagged(&req),
+            Some((4, Message::Stat { fid: 2 }))
+        );
+        assert_eq!(decode_reply_tagged(&req), None);
+        let rep = encode_tagged(4, &Message::StatReply {
+            stat: epitaph_dir(),
+        });
+        assert_eq!(
+            decode_reply_tagged(&rep),
+            Some((
+                4,
+                Message::StatReply {
+                    stat: epitaph_dir()
+                }
+            ))
+        );
+        assert_eq!(decode_request_tagged(&rep), None);
     }
 
     #[test]
