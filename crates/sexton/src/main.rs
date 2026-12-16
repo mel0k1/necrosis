@@ -13,8 +13,8 @@ use core::panic::PanicInfo;
 use charnel::Holes;
 use seance::transport::{Board, SPAN_MSG};
 use seance::venti::{
-    decode_venti, encode_venti, EV_ARP, EV_PUT9P, EV_SERVE9P, EV_UDP_ECHO, REPLY_FLAG, Score,
-    VR_FAIL,
+    decode_venti, encode_venti, EV_ARP, EV_NOTE, EV_PUT9P, EV_SERVE9P, EV_UDP_ECHO, REPLY_FLAG,
+    Score, VR_FAIL,
 };
 use seance::{decode_request_tagged, encode_tagged, Dir, Message, Qid, VERSION_9P};
 
@@ -484,6 +484,15 @@ fn ether_step(board: &Board, ether: &Board) {
                 if ether.read(&ether.rsp, &mut notice) && !notice.is_empty() {
                     if decode_venti(&notice).is_none() {
                         let zero: Score = [0u8; 20];
+                        let heard = encode_venti(
+                            EV_NOTE,
+                            0,
+                            &zero,
+                            &Vec::from(&b"ether: the keeper heard the knock"[..]),
+                        );
+                        while !ether.post(&ether.req, &heard) {
+                            asm!("int 0x80");
+                        }
                         let ask = encode_venti(EV_SERVE9P, 0, &zero, &[]);
                         while !ether.post(&ether.req, &ask) {
                             asm!("int 0x80");

@@ -6,7 +6,8 @@ use core::arch::asm;
 use crate::net::{self, Wire};
 use seance::transport::Board;
 use seance::venti::{
-    decode_venti, encode_venti, EV_ARP, EV_PUT9P, EV_SERVE9P, EV_UDP_ECHO, REPLY_FLAG, VR_FAIL,
+    decode_venti, encode_venti, EV_ARP, EV_NOTE, EV_PUT9P, EV_SERVE9P, EV_UDP_ECHO, REPLY_FLAG,
+    VR_FAIL,
 };
 use seance::{decode_reply_tagged, encode_tagged, Message, VERSION_9P};
 
@@ -1093,6 +1094,11 @@ pub(crate) fn tick(eboard: &Board, board: &Board) {
     let mut ask = Vec::new();
     if eboard.read(&eboard.req, &mut ask) && !ask.is_empty() {
         if let Some(frame) = decode_venti(&ask) {
+            if frame.op == EV_NOTE {
+                // the gravekeeper's whisper, said through the driver's mouth
+                post_line(board, &frame.data);
+                return;
+            }
             let zero = [0u8; 20];
             let out = match frame.op {
                 EV_SERVE9P => {

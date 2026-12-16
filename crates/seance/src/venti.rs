@@ -18,6 +18,7 @@ pub const VT_DATA: u8 = 0x08;
 pub const EV_ARP: u8 = 0x61; // dump the wire's arp table; the answer is text
 pub const EV_UDP_ECHO: u8 = 0x62; // send one datagram the score names
 pub const EV_SERVE9P: u8 = 0x63; // "give me a stranger's 9P frame" (the answer carries it)
+pub const EV_NOTE: u8 = 0x7f; // the gravekeeper's whisper, echoed to the console
 pub const EV_PUT9P: u8 = 0x64; // "send this 9P frame down the wire", no answer comes
 
 pub type Score = [u8; 20];
