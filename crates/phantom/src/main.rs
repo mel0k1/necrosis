@@ -675,6 +675,10 @@ fn format_report(sectors: u32) -> Vec<u8> {
 static mut WITNESS_BOARD: usize = 0;
 static mut WITNESS_SAID: bool = false;
 
+// the frame is static bytes: if the heap itself is what killed the
+// driver, a witness that allocates dies twice and stays silent
+static WITNESS_FRAME: [u8; 38] = *b"W:phantom: a panic laid the driver down";
+
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     unsafe {
@@ -682,9 +686,8 @@ fn panic(_info: &PanicInfo) -> ! {
         if addr != 0 && !*core::ptr::addr_of_mut!(WITNESS_SAID).as_mut().unwrap() {
             *core::ptr::addr_of_mut!(WITNESS_SAID).as_mut().unwrap() = true;
             let board = &*(addr as *const Board);
-            let frame = Vec::from(&b"W:phantom: a panic laid the driver down"[..]);
             for _ in 0..4096 {
-                if board.post(&board.rsp, &frame) {
+                if board.post(&board.rsp, &WITNESS_FRAME) {
                     break;
                 }
                 asm!("pause", options(nomem, nostack, preserves_flags));

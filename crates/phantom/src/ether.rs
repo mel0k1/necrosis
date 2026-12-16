@@ -797,8 +797,9 @@ pub(crate) fn errand(board: &Board) {
         *core::ptr::addr_of_mut!(WANT_UDP).as_mut().unwrap() =
             Some((NEIGHBOR_IP, ECHO_PORT, Vec::from(&b"necrosis"[..])));
     }
+    post_line(board, b"ether: the errand is at the wire");
     udp_send(&mut wire, &NEIGHBOR_IP, ECHO_PORT, ERRAND_PORT, b"necrosis");
-    post_line(board, b"ether: the datagram went out");
+    post_line(board, b"ether: the send returned");
     let mut spins = 0u32;
     let echoed = wait_steps(&mut spins, || {
         poll_once();
