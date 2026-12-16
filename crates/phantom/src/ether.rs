@@ -1085,6 +1085,7 @@ pub(crate) fn tick(eboard: &Board, board: &Board) {
                 while !eboard.post(&eboard.rsp, &knock) {
                     yield_breath();
                 }
+                post_line(board, b"ether: a knock for the gravekeeper");
             }
         }
     }
@@ -1102,13 +1103,22 @@ pub(crate) fn tick(eboard: &Board, board: &Board) {
                             .take()
                     };
                     let body = taken.unwrap_or_default();
+                    if body.is_empty() {
+                        post_line(board, b"ether: the gravekeeper found the door empty");
+                    } else {
+                        post_line(board, b"ether: the gravekeeper took the frame");
+                    }
                     encode_venti(EV_SERVE9P | REPLY_FLAG, 0, &zero, &body)
                 }
                 EV_PUT9P => {
                     // the gravekeeper's answer rides to the stranger; no
                     // reply comes back, the wire is one way here
                     if let Some(mut wire) = net::the_wire() {
-                        tcp_send(&mut wire, &frame.data);
+                        if !tcp_send(&mut wire, &frame.data) {
+                            post_line(board, b"ether: the answer found no open line");
+                        } else {
+                            post_line(board, b"ether: the answer went down the wire");
+                        }
                     }
                     return;
                 }
