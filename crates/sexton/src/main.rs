@@ -44,6 +44,8 @@ static mut WAIT: u8 = 0;
 // the dance in flight: (net kind, 9p tag, write count, for a stranger)
 static mut DANCE: Option<(u8, u16, u32, bool)> = None;
 static mut STRANGER_SERVED: usize = 0;
+// the keeper's pulse: an idle count, one beat every quarter million
+static mut HEART: u32 = 0;
 
 // The ground the first corpse serves on. A corpse spawned by the
 // procession gate gets another board, and the address is how it knows
@@ -478,6 +480,23 @@ fn ether_step(board: &Board, ether: &Board) {
                 *core::ptr::addr_of_mut!(STRANGER_SERVED).as_mut().unwrap() += 1;
             }
             _ => {
+                let beat = {
+                    let heart = core::ptr::addr_of_mut!(HEART).as_mut().unwrap();
+                    *heart = heart.wrapping_add(1);
+                    *heart % (1 << 18) == 0
+                };
+                if beat {
+                    let zero: Score = [0u8; 20];
+                    let pulse = encode_venti(
+                        EV_NOTE,
+                        0,
+                        &zero,
+                        &Vec::from(&b"ether: the keeper's heart beats"[..]),
+                    );
+                    while !ether.post(&ether.req, &pulse) {
+                        asm!("int 0x80");
+                    }
+                }
                 // idle: a knock says someone is at the door — four zero
                 // bytes, never a verb, only a call to pull
                 let mut notice = Vec::new();
