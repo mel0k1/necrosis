@@ -6,6 +6,7 @@ ALLOWED = {
     "MIT",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "BSD-4-Clause-UC",
     "GPL-2.0",
     "GPL-3.0",
     "LGPL-2.1",
@@ -39,7 +40,7 @@ ORGANS = {
 }
 
 # Dug from our own soil: no donor, and the manifest says so.
-OWN_SOIL = {"sexton", "vulture"}
+OWN_SOIL = {"vulture"}
 
 
 def main():

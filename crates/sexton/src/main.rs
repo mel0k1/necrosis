@@ -509,9 +509,12 @@ pub extern "C" fn _sexton_entry(board_addr: usize) -> ! {
     let ether = unsafe { &*(ETHER_ADDR as *const Board) };
     let is_helper = board_addr as u64 != BOARD_ADDR;
     loop {
-        // the wire never sleeps: knocks, pulls and dance answers are
-        // tended on every pass, before the local rings
-        ether_step(board, ether);
+        // the wire never sleeps — but only for the keeper of the house:
+        // a helper's ground carries its own board alone, no ether page,
+        // and the wire's rings would fault under its feet
+        if !is_helper {
+            ether_step(board, ether);
+        }
         let mut frame = Vec::new();
         if board.read(&board.req, &mut frame) && !frame.is_empty() {
             if let Some((tag, msg)) = decode_request_tagged(&frame) {
