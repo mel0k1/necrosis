@@ -539,7 +539,7 @@ pub extern "C" fn _sexton_entry(board_addr: usize) -> ! {
         // the pulse at the loop's mouth: every pass of the house counts,
         // the first beat early, so the wire can tell whether the keeper
         // walks at all
-        {
+        unsafe {
             let heart = core::ptr::addr_of_mut!(HEART).as_mut().unwrap();
             *heart = heart.wrapping_add(1);
             let beat_at = if *heart == 4096 { 4096 } else if *heart % (1 << 18) == 0 { *heart } else { 0 };
