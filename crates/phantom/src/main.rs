@@ -677,7 +677,7 @@ static mut WITNESS_SAID: bool = false;
 
 // the frame is static bytes: if the heap itself is what killed the
 // driver, a witness that allocates dies twice and stays silent
-static WITNESS_FRAME: [u8; 38] = *b"W:phantom: a panic laid the driver down";
+static WITNESS_FRAME: [u8; 39] = *b"W:phantom: a panic laid the driver down";
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
