@@ -1093,6 +1093,16 @@ pub(crate) fn tick(eboard: &Board, board: &Board) {
     // the gravekeeper's asks, answered one at a time
     let mut ask = Vec::new();
     if eboard.read(&eboard.req, &mut ask) && !ask.is_empty() {
+        {
+            let hex = b"0123456789abcdef";
+            let mut line = Vec::from(&b"ether: an ask landed, op 0x"[..]);
+            line.push(hex[(ask[0] >> 4) as usize]);
+            line.push(hex[(ask[0] & 0xf) as usize]);
+            line.extend_from_slice(b", ");
+            num_out(ask.len() as u32, &mut line);
+            line.extend_from_slice(b" bytes");
+            post_line(board, &line);
+        }
         if let Some(frame) = decode_venti(&ask) {
             if frame.op == EV_NOTE {
                 // the gravekeeper's whisper, said through the driver's mouth

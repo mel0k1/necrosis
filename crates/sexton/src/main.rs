@@ -542,7 +542,7 @@ pub extern "C" fn _sexton_entry(board_addr: usize) -> ! {
         unsafe {
             let heart = core::ptr::addr_of_mut!(HEART).as_mut().unwrap();
             *heart = heart.wrapping_add(1);
-            let beat_at = if *heart == 4096 { 4096 } else if *heart % (1 << 18) == 0 { *heart } else { 0 };
+            let beat_at = if *heart % 256 == 0 { *heart } else { 0 };
             if beat_at != 0 && !is_helper {
                 let zero: Score = [0u8; 20];
                 let mut text = Vec::from(&b"ether: the keeper's heart beats, pass "[..]);
