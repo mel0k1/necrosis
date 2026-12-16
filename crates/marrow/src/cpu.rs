@@ -633,6 +633,10 @@ procession_gate!(wait_bare, "wait_gate");
 #[unsafe(naked)]
 extern "C" fn page_fault_bare() {
     core::arch::naked_asm!(
+        // The error code sits under the return address, the lowest slot
+        // of the CPU's frame: drop it first, so the frame the gate reads
+        // and the iret consumes both start at the rip.
+        "add rsp, 8",
         "push r15",
         "push r14",
         "push r13",
@@ -708,7 +712,6 @@ extern "C" fn page_fault_bare() {
         "pop r13",
         "pop r14",
         "pop r15",
-        "add rsp, 8",
         "iretq"
     );
 }
