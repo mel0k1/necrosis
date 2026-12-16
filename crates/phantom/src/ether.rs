@@ -319,6 +319,19 @@ fn udp_checksum(src: &[u8; 4], dst: &[u8; 4], body: &[u8]) -> u16 {
     net::checksum(&pseudo)
 }
 
+// the send's own voice, for the wire's autopsy: the errand leaves its
+// board here so the send can say how far it walked
+static mut NARRATE: usize = 0;
+
+fn say(step: &[u8]) {
+    unsafe {
+        let at = core::ptr::addr_of!(NARRATE).read();
+        if at != 0 {
+            post_line(&*(at as *const Board), step);
+        }
+    }
+}
+
 fn udp_send(wire: &mut Wire, dst_ip: &[u8; 4], dst_port: u16, src_port: u16, data: &[u8]) -> bool {
     unsafe {
         if same_ip(dst_ip, &*core::ptr::addr_of!(LOCAL_IP)) {
@@ -343,11 +356,16 @@ fn udp_send(wire: &mut Wire, dst_ip: &[u8; 4], dst_port: u16, src_port: u16, dat
             return true;
         }
     }
+    say(b"ether: send: the address is known");
     let mac = match resolve(wire, dst_ip) {
         Some(mac) => mac,
-        None => return false,
+        None => {
+            say(b"ether: send: the resolve never came home");
+            return false;
+        }
     };
     let mut frame = Vec::with_capacity(14 + 20 + 8 + data.len());
+    say(b"ether: send: the frame is built");
     frame.extend_from_slice(&mac);
     unsafe {
         frame.extend_from_slice(&wire.mac);
@@ -387,7 +405,9 @@ fn udp_send(wire: &mut Wire, dst_ip: &[u8; 4], dst_port: u16, src_port: u16, dat
         &frame[udp_at..udp_at + 8 + data.len()],
     );
     wb16(&mut frame, udp_at + 6, ck);
+    say(b"ether: send: the frame is signed, the wire takes it");
     wire.send(&frame[0..14 + 20 + 8 + data.len()]);
+    say(b"ether: send: the wire swallowed it");
     true
 }
 
@@ -798,7 +818,13 @@ pub(crate) fn errand(board: &Board) {
             Some((NEIGHBOR_IP, ECHO_PORT, Vec::from(&b"necrosis"[..])));
     }
     post_line(board, b"ether: the errand is at the wire");
+    unsafe {
+        *core::ptr::addr_of_mut!(NARRATE).as_mut().unwrap() = board as *const Board as usize;
+    }
     udp_send(&mut wire, &NEIGHBOR_IP, ECHO_PORT, ERRAND_PORT, b"necrosis");
+    unsafe {
+        *core::ptr::addr_of_mut!(NARRATE).as_mut().unwrap() = 0;
+    }
     post_line(board, b"ether: the send returned");
     let mut spins = 0u32;
     let echoed = wait_steps(&mut spins, || {
