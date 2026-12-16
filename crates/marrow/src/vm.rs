@@ -88,11 +88,6 @@ pub fn init() {
                     let hole_top = top - 0x20000;
                     if floor < hole_top {
                         FRAMES.seed(floor, hole_top - floor);
-                        crate::console::serial(b"vm: the frames walk down from ");
-                        crate::console::serial_num(hole_top);
-                        crate::console::serial(b", the fence stands at ");
-                        crate::console::serial_num(floor);
-                        crate::console::serial(b"\n");
                     }
                     LOW_FRAMES.seed(0x20_0000, LOW_LIMIT - 0x20_0000);
                     break;
