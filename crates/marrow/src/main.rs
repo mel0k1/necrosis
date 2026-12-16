@@ -42,6 +42,7 @@ static BOARD4_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD5_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD6_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD7_FRAME: AtomicU64 = AtomicU64::new(0);
+static BOARD8_FRAME: AtomicU64 = AtomicU64::new(0);
 static ACOLYTE_STEP: AtomicU64 = AtomicU64::new(1);
 static REAPED: AtomicBool = AtomicBool::new(false);
 // The helper's first question is asked once, not "while the wire looks
@@ -121,6 +122,7 @@ pub extern "C" fn _start() -> ! {
         (vm::BOARD4_ADDR, &BOARD4_FRAME),
         (vm::BOARD5_ADDR, &BOARD5_FRAME),
         (vm::BOARD6_ADDR, &BOARD6_FRAME),
+        (vm::BOARD8_ADDR, &BOARD8_FRAME),
     ] {
         let wire = match vm::alloc_board(addr) {
             Some(wire) => wire,
@@ -227,6 +229,14 @@ pub(crate) fn board6_ref() -> Option<&'static Board> {
 
 pub(crate) fn board7_ref() -> Option<&'static Board> {
     let frame_phys = BOARD7_FRAME.load(Ordering::Acquire);
+    if frame_phys == 0 {
+        return None;
+    }
+    Some(unsafe { &*((frame_phys + vm::hhdm()) as *const Board) })
+}
+
+pub(crate) fn board8_ref() -> Option<&'static Board> {
+    let frame_phys = BOARD8_FRAME.load(Ordering::Acquire);
     if frame_phys == 0 {
         return None;
     }

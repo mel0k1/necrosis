@@ -159,6 +159,7 @@ fn organ_boards() {
     board_line(5, crate::board5_ref());
     board_line(6, crate::board6_ref());
     board_line(7, crate::board7_ref());
+    board_line(8, crate::board8_ref());
 }
 
 fn board_line(n: u64, board: Option<&Board>) {

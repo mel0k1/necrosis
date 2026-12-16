@@ -187,7 +187,7 @@ jobs:
               ("deaths three", "autopsy: deaths: 3 on record" in serial),
               ("slots shown", "slot 0: sleep sexton" in serial and "slot 1: run phantom" in serial and "slot 7: none none" in serial),
               ("ptes shown", "ptes: sexton va=0x400000" in serial and "ptes: vault va=0x32000000" in serial and "ptes: sepulcher va=0x34000000" in serial),
-              ("boards shown", all(("board " + str(n) + ": req ") in serial for n in range(1, 8))),
+              ("boards shown", all(("board " + str(n) + ": req ") in serial for n in range(1, 9))),
               ("graft windows twice", serial.count("graft: the windows are files") == 2),
               ("graft closes twice", serial.count("graft: the seance closes, the tree stands") == 2),
               ("graft frames twice", serial.count("graft: three windows stand, the fourth holds the light") == 2),
@@ -339,8 +339,9 @@ jobs:
             -qmp unix:qmp-a.sock,server,nowait &
           APID=$!
           sleep 2
+          cp build/disk.img build/disk-b.img
           qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
-            -drive file=build/disk.img,format=raw,if=none,id=d0 \
+            -drive file=build/disk-b.img,format=raw,if=none,id=d0 \
             -device virtio-blk-pci,drive=d0,disable-legacy=off \
             -netdev socket,id=n1,connect=127.0.0.1:5645 \
             -device virtio-net-pci,netdev=n1,disable-legacy=off \

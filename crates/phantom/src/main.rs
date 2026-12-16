@@ -63,8 +63,8 @@ const DRIVER_ADDR: usize = 0x3400_0000;
 const HANDOVER_MAGIC: u32 = 0x3150_4553; // "SEP1"
 const BOARD4_ADDR: usize = 0x3600_0000;
 // the ether board: the wire's errands ride it between the driver and
-// the gravekeeper
-const BOARD5_ADDR: usize = 0x3700_0000;
+// the gravekeeper — the fifth board belongs to the sepulcher's rounds
+const BOARD8_ADDR: usize = 0x3A00_0000;
 const SECTOR: usize = 512;
 const SLOT_CAP: usize = 200;
 const VIRTIO_BLK_T_IN: u32 = 0;
@@ -570,7 +570,7 @@ fn serve(disk: &mut Disk, msg: &Message) -> Message {
 pub extern "C" fn _phantom_entry(board_addr: usize) -> ! {
     let board = unsafe { &*(board_addr as *const Board) };
     let file_board = unsafe { &*(BOARD4_ADDR as *const Board) };
-    let ether_board = unsafe { &*(BOARD5_ADDR as *const Board) };
+    let ether_board = unsafe { &*(BOARD8_ADDR as *const Board) };
     // The driver wakes once, at entry: probe the bus, raise the queue,
     // report what the platter holds. The report goes out before anything
     // else, so the kernel prints it at the first dispatch, before the nap

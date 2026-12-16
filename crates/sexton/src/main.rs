@@ -32,8 +32,9 @@ const FILE_NET_ARP: u8 = 5;
 const FILE_UDP_DIR: u8 = 6;
 const FILE_NET_UDP_ECHO: u8 = 7;
 
-// the wire's errands ride the fifth board
-const ETHER_ADDR: u64 = 0x3700_0000;
+// the wire's errands ride the eighth board: the fifth belongs to the
+// sepulcher's rounds, and a stolen page robs two graves at once
+const ETHER_ADDR: u64 = 0x3A00_0000;
 
 // the wire's discipline, one writer per ring: the gravekeeper writes
 // every ask on req, the driver writes every answer on rsp. WAIT says
