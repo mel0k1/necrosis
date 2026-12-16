@@ -332,6 +332,29 @@ fn say(step: &[u8]) {
     }
 }
 
+// ip_head(): the ethernet and ip headers in one sitting — the fields
+// are written into a header that is already the right length, never
+// past a vector's end
+fn ip_head(frame: &mut Vec<u8>, dst_mac: &[u8; 6], src_mac: &[u8; 6], proto: u8, payload: usize, id: &mut u16, src_ip: &[u8; 4], dst_ip: &[u8; 4]) {
+    frame.extend_from_slice(dst_mac);
+    frame.extend_from_slice(src_mac);
+    frame.extend_from_slice(&[0x08, 0x00]);
+    let head_at = frame.len();
+    frame.extend_from_slice(&[0; 20]);
+    frame[head_at] = 0x45;
+    frame[head_at + 1] = 0;
+    wb16(frame, head_at + 2, (20 + payload) as u16);
+    *id = id.wrapping_add(1);
+    wb16(frame, head_at + 4, *id);
+    wb16(frame, head_at + 6, 0);
+    frame[head_at + 8] = 64;
+    frame[head_at + 9] = proto;
+    frame[head_at + 12..head_at + 16].copy_from_slice(src_ip);
+    frame[head_at + 16..head_at + 20].copy_from_slice(dst_ip);
+    let ck = net::checksum(&frame[head_at..head_at + 20]);
+    wb16(frame, head_at + 10, ck);
+}
+
 fn udp_send(wire: &mut Wire, dst_ip: &[u8; 4], dst_port: u16, src_port: u16, data: &[u8]) -> bool {
     unsafe {
         if same_ip(dst_ip, &*core::ptr::addr_of!(LOCAL_IP)) {
@@ -366,30 +389,13 @@ fn udp_send(wire: &mut Wire, dst_ip: &[u8; 4], dst_port: u16, src_port: u16, dat
     };
     let mut frame = Vec::with_capacity(14 + 20 + 8 + data.len());
     say(b"ether: send: the frame is built");
-    frame.extend_from_slice(&mac);
-    unsafe {
-        frame.extend_from_slice(&wire.mac);
-    }
-    frame.extend_from_slice(&[0x08, 0x00]);
-    frame.push(0x45);
-    frame.push(0);
-    wb16(&mut frame, 16, (20 + 8 + data.len()) as u16);
+    let src_ip = unsafe { *core::ptr::addr_of!(LOCAL_IP) };
+    let head_at;
     unsafe {
         let id = core::ptr::addr_of_mut!(IP_ID).as_mut().unwrap();
-        *id = id.wrapping_add(1);
-        wb16(&mut frame, 18, *id);
+        ip_head(&mut frame, &mac, &wire.mac, PROTO_UDP, 8 + data.len(), id, &src_ip, dst_ip);
     }
-    wb16(&mut frame, 20, 0);
-    frame.push(64);
-    frame.push(PROTO_UDP);
-    let head_at = frame.len();
-    frame.extend_from_slice(&[0; 20]);
-    unsafe {
-        frame[head_at + 12..head_at + 16].copy_from_slice(&*core::ptr::addr_of!(LOCAL_IP));
-    }
-    frame[head_at + 16..head_at + 20].copy_from_slice(dst_ip);
-    let ip_ck = net::checksum(&frame[head_at..head_at + 20]);
-    wb16(&mut frame, head_at + 10, ip_ck);
+    head_at = 14;
     let udp_at = frame.len();
     frame.extend_from_slice(&[0; 8]);
     wb16(&mut frame, udp_at, src_port);
@@ -476,30 +482,11 @@ fn tcp_checksum(src: &[u8; 4], dst: &[u8; 4], body: &[u8]) -> u16 {
 // tcp_seg(): one segment out, in whatever state the conversation stands.
 fn tcp_seg(t: &Tcp, wire: &mut Wire, flags: u8, payload: &[u8]) {
     let mut frame = Vec::with_capacity(14 + 20 + 20 + payload.len());
-    frame.extend_from_slice(&t.peer_mac);
-    unsafe {
-        frame.extend_from_slice(&wire.mac);
-    }
-    frame.extend_from_slice(&[0x08, 0x00]);
-    frame.push(0x45);
-    frame.push(0);
-    wb16(&mut frame, 16, (20 + 20 + payload.len()) as u16);
+    let src_ip = unsafe { *core::ptr::addr_of!(LOCAL_IP) };
     unsafe {
         let id = core::ptr::addr_of_mut!(IP_ID).as_mut().unwrap();
-        *id = id.wrapping_add(1);
-        wb16(&mut frame, 18, *id);
+        ip_head(&mut frame, &t.peer_mac, &wire.mac, PROTO_TCP, 20 + payload.len(), id, &src_ip, &t.peer_ip);
     }
-    wb16(&mut frame, 20, 0);
-    frame.push(64);
-    frame.push(PROTO_TCP);
-    let head_at = frame.len();
-    frame.extend_from_slice(&[0; 20]);
-    unsafe {
-        frame[head_at + 12..head_at + 16].copy_from_slice(&*core::ptr::addr_of!(LOCAL_IP));
-    }
-    frame[head_at + 16..head_at + 20].copy_from_slice(&t.peer_ip);
-    let ip_ck = net::checksum(&frame[head_at..head_at + 20]);
-    wb16(&mut frame, head_at + 10, ip_ck);
     let tcp_at = frame.len();
     frame.extend_from_slice(&[0; 20]);
     wb16(&mut frame, tcp_at, t.lport);
