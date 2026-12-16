@@ -44,6 +44,10 @@ static BOARD6_FRAME: AtomicU64 = AtomicU64::new(0);
 static BOARD7_FRAME: AtomicU64 = AtomicU64::new(0);
 static ACOLYTE_STEP: AtomicU64 = AtomicU64::new(1);
 static REAPED: AtomicBool = AtomicBool::new(false);
+// The helper's first question is asked once, not "while the wire looks
+// quiet": a tick can catch the acolyte between eating the ask and
+// posting the answer, and a quiet ring is not an unasked question.
+static HELPER_ASKED: AtomicBool = AtomicBool::new(false);
 // The sepulcher round: zero when idle, 1.. a burial in flight, 101.. an
 // exhumation in flight. The phantom drives it, one VRPC at a time.
 static SEP: AtomicU64 = AtomicU64::new(0);
@@ -397,6 +401,7 @@ fn spawn_acolyte(kind: u64, parent: usize) -> usize {
     unsafe {
         (*((frame_phys + vm::hhdm()) as *mut Board)).init();
     }
+    HELPER_ASKED.store(false, Ordering::Relaxed);
     sched::set_role(slot, sched::ROLE_ACOLYTE);
     sched::summon(slot, entry, vm::STACK3_TOP, 0x202, vm::BOARD3_ADDR);
     sched::set_parent(slot, parent);
@@ -713,7 +718,7 @@ fn helper_step() {
     let mut bytes = Vec::new();
     if !board.read(&board.rsp, &mut bytes) {
         if ACOLYTE_STEP.load(Ordering::Relaxed) == 1
-            && board.req.head.load(Ordering::Acquire) == board.req.tail.load(Ordering::Acquire)
+            && !HELPER_ASKED.swap(true, Ordering::Relaxed)
         {
             let call = encode_tagged(
                 1,
