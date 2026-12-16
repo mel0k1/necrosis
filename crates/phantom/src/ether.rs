@@ -319,19 +319,6 @@ fn udp_checksum(src: &[u8; 4], dst: &[u8; 4], body: &[u8]) -> u16 {
     net::checksum(&pseudo)
 }
 
-// the send's own voice, for the wire's autopsy: the errand leaves its
-// board here so the send can say how far it walked
-static mut NARRATE: usize = 0;
-
-fn say(step: &[u8]) {
-    unsafe {
-        let at = core::ptr::addr_of!(NARRATE).read();
-        if at != 0 {
-            post_line(&*(at as *const Board), step);
-        }
-    }
-}
-
 // ip_head(): the ethernet and ip headers in one sitting — the fields
 // are written into a header that is already the right length, never
 // past a vector's end
@@ -379,16 +366,11 @@ fn udp_send(wire: &mut Wire, dst_ip: &[u8; 4], dst_port: u16, src_port: u16, dat
             return true;
         }
     }
-    say(b"ether: send: the address is known");
     let mac = match resolve(wire, dst_ip) {
         Some(mac) => mac,
-        None => {
-            say(b"ether: send: the resolve never came home");
-            return false;
-        }
+        None => return false,
     };
     let mut frame = Vec::with_capacity(14 + 20 + 8 + data.len());
-    say(b"ether: send: the frame is built");
     let src_ip = unsafe { *core::ptr::addr_of!(LOCAL_IP) };
     let head_at;
     unsafe {
@@ -411,9 +393,7 @@ fn udp_send(wire: &mut Wire, dst_ip: &[u8; 4], dst_port: u16, src_port: u16, dat
         &frame[udp_at..udp_at + 8 + data.len()],
     );
     wb16(&mut frame, udp_at + 6, ck);
-    say(b"ether: send: the frame is signed, the wire takes it");
     wire.send(&frame[0..14 + 20 + 8 + data.len()]);
-    say(b"ether: send: the wire swallowed it");
     true
 }
 
@@ -618,8 +598,12 @@ fn tcp_in(src_ip: &[u8; 4], src_mac: [u8; 6], body: &[u8]) {
                         return;
                     }
                 }
-                let snapshot = t.clone_for_seg();
-                tcp_seg(&snapshot, &mut net::the_wire().unwrap(), TH_ACK, &[]);
+                // a pure ack never begets an ack: only bytes, a syn or a
+                // fin earn one, or the two machines nod at each other forever
+                if !payload.is_empty() || flags & (TH_SYN | TH_FIN) != 0 {
+                    let snapshot = t.clone_for_seg();
+                    tcp_seg(&snapshot, &mut net::the_wire().unwrap(), TH_ACK, &[]);
+                }
             }
             _ => {}
         }
@@ -656,8 +640,10 @@ fn tcp_send(wire: &mut Wire, payload: &[u8]) -> bool {
         let mut at = 0usize;
         while at < payload.len() {
             let take = (payload.len() - at).min(SEGMENT_CAP);
-            t.snd_nxt = t.snd_nxt.wrapping_add(take as u32);
+            // the segment carries the number its first byte stands at;
+            // only after it is out does our next move past them
             let snapshot = t.clone_for_seg();
+            t.snd_nxt = t.snd_nxt.wrapping_add(take as u32);
             tcp_seg(&snapshot, wire, TH_ACK, &payload[at..at + take]);
             at += take;
         }
@@ -715,8 +701,8 @@ fn tcp_close(wire: &mut Wire) {
         let slot = core::ptr::addr_of_mut!(TCP).as_mut().unwrap();
         if let Some(t) = slot.as_mut() {
             if t.state == TCPS_ESTABLISHED {
-                t.snd_nxt = t.snd_nxt.wrapping_add(1);
                 let snapshot = t.clone_for_seg();
+                t.snd_nxt = t.snd_nxt.wrapping_add(1);
                 tcp_seg(&snapshot, wire, TH_FIN | TH_ACK, &[]);
                 t.state = TCPS_FIN_WAIT_1;
             }
@@ -804,15 +790,7 @@ pub(crate) fn errand(board: &Board) {
         *core::ptr::addr_of_mut!(WANT_UDP).as_mut().unwrap() =
             Some((NEIGHBOR_IP, ECHO_PORT, Vec::from(&b"necrosis"[..])));
     }
-    post_line(board, b"ether: the errand is at the wire");
-    unsafe {
-        *core::ptr::addr_of_mut!(NARRATE).as_mut().unwrap() = board as *const Board as usize;
-    }
     udp_send(&mut wire, &NEIGHBOR_IP, ECHO_PORT, ERRAND_PORT, b"necrosis");
-    unsafe {
-        *core::ptr::addr_of_mut!(NARRATE).as_mut().unwrap() = 0;
-    }
-    post_line(board, b"ether: the send returned");
     let mut spins = 0u32;
     let echoed = wait_steps(&mut spins, || {
         poll_once();
