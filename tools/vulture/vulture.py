@@ -40,7 +40,7 @@ ORGANS = {
 }
 
 # Dug from our own soil: no donor, and the manifest says so.
-OWN_SOIL = {"vulture"}
+OWN_SOIL = {"sexton", "vulture"}
 
 
 def main():

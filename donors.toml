@@ -5,7 +5,7 @@ died = 2002
 license = "MIT"
 url = "https://9p.io/plan9"
 organ = "9P protocol, Venti storage, sha1block.c (code transplant), ouija rings, rfork birth from ring 3, the score-indexed block store on disk, rio window system (wctl verbs, the window file server)"
-recipient = "seance, ossuary, sepulcher, ouija, procession, graft, sexton"
+recipient = "seance, ossuary, sepulcher, ouija, procession, graft"
 
 [mach]
 name = "Mach"
@@ -96,7 +96,7 @@ charnel = "minix1"
 marrow = "minix1, unix-v6, templeos"
 seance = "plan9, mach, keykos-eros"
 ouija = "plan9, mach"
-sexton = "plan9"
+sexton = ""
 phantom = "atheos, syllable, vsta, bsd43"
 ossuary = "plan9"
 sepulcher = "plan9"

@@ -175,7 +175,7 @@ jobs:
               ("plan9 grave with rio", "grave: Plan 9 from Bell Labs [MIT] 9P protocol, Venti storage, sha1block.c (code transplant), ouija rings, rfork birth from ring 3, the score-indexed block store on disk, rio window system (wctl verbs, the window file server) -> seance, ossuary, sepulcher, ouija, procession, graft" in serial),
               ("unix grave", "grave: Research Unix Sixth Edition [BSD-3-Clause] boot sequence, process table (rund/swtch/sleep/wakeup), clock tick and alarms, fork exit and wait, the swapper trading pages with the disk -> requiem, marrow, lich, clock, procession" in serial),
               ("templeos grave", "grave: TempleOS [Public-Domain] 8x8 font -> marrow" in serial),
-              ("graves thirty", serial.count("\ngrave:") == 30),
+              ("graves thirty-three", serial.count("\ngrave:") == 33),
               ("key echoes", "phantom hears: m:1" in serial and "phantom hears: u:5" in serial and "phantom hears: b:7" in serial),
               ("autopsy opens three", serial.count("autopsy: the corpse opens itself") == 3),
               ("death one", "death 1: bell=x:5 step=8 ossuary=5 lich=1 rises=0" in serial),
@@ -427,6 +427,8 @@ jobs:
           tail -20 serial-a.log 2>/dev/null | while IFS= read -r line; do echo "::error::| $line"; done
           echo "::error::serial-b-tail20:"
           tail -20 serial-b.log 2>/dev/null | while IFS= read -r line; do echo "::error::| $line"; done
+          echo "::error::the ether's own lines:"
+          grep -hE "ether|phantom hears" serial-a.log serial-b.log 2>/dev/null | while IFS= read -r line; do echo "::error::| $line"; done
 
   requiem-release:
     if: startsWith(github.ref, 'refs/tags/requiem-')

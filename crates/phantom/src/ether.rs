@@ -788,6 +788,7 @@ pub(crate) fn errand(board: &Board) {
             return;
         }
     };
+    post_line(board, b"ether: the roll call is answered");
     // one datagram, echoed home
     unsafe {
         *core::ptr::addr_of_mut!(GOT_UDP).as_mut().unwrap() = None;
@@ -805,6 +806,7 @@ pub(crate) fn errand(board: &Board) {
     } else {
         post_line(board, b"ether: the echo was lost on the wire");
     }
+    post_line(board, b"ether: the errand dials the neighbor");
     // the neighbor's gravekeeper: a 9P session over the wire
     unsafe {
         let iss = *core::ptr::addr_of!(ISS);
@@ -841,6 +843,7 @@ pub(crate) fn errand(board: &Board) {
         }
         return;
     }
+    post_line(board, b"ether: the neighbor's door opened");
     // Version
     let version = encode_tagged(
         9000,
