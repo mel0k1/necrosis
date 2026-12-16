@@ -669,18 +669,21 @@ fn format_report(sectors: u32) -> Vec<u8> {
     out
 }
 
-// the corpse's last breath is a frame on its own board: a silent hang
-// taught the morgue nothing, a named death teaches everything
+// the corpse's last breath is a frame on its own board, and then it
+// keeps yielding: a panicked corpse that stops dispatching never gets
+// its ring drained, and the witness dies unheard
 static mut WITNESS_BOARD: usize = 0;
+static mut WITNESS_SAID: bool = false;
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     unsafe {
         let addr = core::ptr::addr_of!(WITNESS_BOARD).read();
-        if addr != 0 {
+        if addr != 0 && !*core::ptr::addr_of_mut!(WITNESS_SAID).as_mut().unwrap() {
+            *core::ptr::addr_of_mut!(WITNESS_SAID).as_mut().unwrap() = true;
             let board = &*(addr as *const Board);
             let frame = Vec::from(&b"W:phantom: a panic laid the driver down"[..]);
-            for _ in 0..64 {
+            for _ in 0..4096 {
                 if board.post(&board.rsp, &frame) {
                     break;
                 }
@@ -690,7 +693,7 @@ fn panic(_info: &PanicInfo) -> ! {
     }
     loop {
         unsafe {
-            asm!("pause", options(nomem, nostack, preserves_flags));
+            asm!("int 0x80");
         }
     }
 }
