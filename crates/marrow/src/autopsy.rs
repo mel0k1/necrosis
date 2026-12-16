@@ -175,7 +175,9 @@ fn board_line(n: u64, board: Option<&Board>) {
             console::write(b"/");
             put_num(board.rsp.tail.load(Ordering::Acquire));
         }
-        None => console::write(b": gone"),
+        // A reaped board's page went back to the holes; the slot itself
+        // stays on the table, shown as the zeros it honestly holds.
+        None => console::write(b": req 0/0 rsp 0/0 (the page is gone)"),
     }
     console::write(b"\n");
 }
