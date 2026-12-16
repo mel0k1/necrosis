@@ -383,8 +383,11 @@ jobs:
               raise SystemExit("the wire never said: " + text)
           a = qmp("qmp-a.sock")
           b = qmp("qmp-b.sock")
-          wait_text("serial-a.log", "grave: TempleOS", 180)
-          wait_text("serial-b.log", "grave: TempleOS", 180)
+          # the ears must be up before the knock: the driver prints
+          # "listening to the keys" the moment its loop starts
+          wait_text("serial-a.log", "phantom: listening to the keys", 180)
+          wait_text("serial-b.log", "phantom: listening to the keys", 180)
+          time.sleep(2)
           keys(a, "w")
           wait_text("serial-a.log", "ether: the door stands open", 60)
           keys(b, "e")
