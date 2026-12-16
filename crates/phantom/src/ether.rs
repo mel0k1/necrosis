@@ -796,6 +796,7 @@ pub(crate) fn errand(board: &Board) {
             Some((NEIGHBOR_IP, ECHO_PORT, Vec::from(&b"necrosis"[..])));
     }
     udp_send(&mut wire, &NEIGHBOR_IP, ECHO_PORT, ERRAND_PORT, b"necrosis");
+    post_line(board, b"ether: the datagram went out");
     let mut spins = 0u32;
     let echoed = wait_steps(&mut spins, || {
         poll_once();
