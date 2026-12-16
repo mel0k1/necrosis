@@ -365,6 +365,21 @@ fn dance_start(msg: &Message, tag: u16, ether: &Board, stranger: bool) -> bool {
     }
 }
 
+fn num_text(mut v: u32, out: &mut Vec<u8>) {
+    if v == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut digits = [0u8; 10];
+    let mut i = digits.len();
+    while v > 0 {
+        i -= 1;
+        digits[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    out.extend_from_slice(&digits[i..]);
+}
+
 fn num_of(digits: &[u8]) -> u16 {
     let mut v = 0u16;
     for d in digits {
@@ -480,23 +495,6 @@ fn ether_step(board: &Board, ether: &Board) {
                 *core::ptr::addr_of_mut!(STRANGER_SERVED).as_mut().unwrap() += 1;
             }
             _ => {
-                let beat = {
-                    let heart = core::ptr::addr_of_mut!(HEART).as_mut().unwrap();
-                    *heart = heart.wrapping_add(1);
-                    *heart % (1 << 18) == 0
-                };
-                if beat {
-                    let zero: Score = [0u8; 20];
-                    let pulse = encode_venti(
-                        EV_NOTE,
-                        0,
-                        &zero,
-                        &Vec::from(&b"ether: the keeper's heart beats"[..]),
-                    );
-                    while !ether.post(&ether.req, &pulse) {
-                        asm!("int 0x80");
-                    }
-                }
                 // idle: a knock says someone is at the door — four zero
                 // bytes, never a verb, only a call to pull
                 let mut notice = Vec::new();
@@ -538,6 +536,23 @@ pub extern "C" fn _sexton_entry(board_addr: usize) -> ! {
     let ether = unsafe { &*(ETHER_ADDR as *const Board) };
     let is_helper = board_addr as u64 != BOARD_ADDR;
     loop {
+        // the pulse at the loop's mouth: every pass of the house counts,
+        // the first beat early, so the wire can tell whether the keeper
+        // walks at all
+        {
+            let heart = core::ptr::addr_of_mut!(HEART).as_mut().unwrap();
+            *heart = heart.wrapping_add(1);
+            let beat_at = if *heart == 4096 { 4096 } else if *heart % (1 << 18) == 0 { *heart } else { 0 };
+            if beat_at != 0 && !is_helper {
+                let zero: Score = [0u8; 20];
+                let mut text = Vec::from(&b"ether: the keeper's heart beats, pass "[..]);
+                num_text(*heart, &mut text);
+                let pulse = encode_venti(EV_NOTE, 0, &zero, &text);
+                while !ether.post(&ether.req, &pulse) {
+                    asm!("int 0x80");
+                }
+            }
+        }
         // the wire never sleeps — but only for the keeper of the house:
         // a helper's ground carries its own board alone, no ether page,
         // and the wire's rings would fault under its feet
