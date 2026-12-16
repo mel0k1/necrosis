@@ -19,6 +19,13 @@ const GATEWAY_IP: [u8; 4] = [10, 0, 2, 2];
 const WAIT_BUDGET: u32 = 4_000_000;
 
 static mut SEEN: u32 = 0;
+// The wire, probed once at the driver's entry and kept for the ether:
+// the whole stack breathes through this one device.
+static mut THE_WIRE: Option<Wire> = None;
+
+pub(crate) fn the_wire() -> Option<&'static mut Wire> {
+    unsafe { core::ptr::addr_of_mut!(THE_WIRE).as_mut().unwrap().as_mut() }
+}
 
 // dump_region(): raw bytes of a ground region, for the wire's own autopsy
 fn dump_region(ring: &Ring, off: usize, dst: &mut [u8]) {
@@ -121,12 +128,12 @@ fn pci_write(bus: u32, dev: u32, off: u32, val: u32) {
     outl(0xcfc, val)
 }
 
-fn wb16(buf: &mut [u8], at: usize, v: u16) {
+pub(crate) fn wb16(buf: &mut [u8], at: usize, v: u16) {
     buf[at] = (v >> 8) as u8;
     buf[at + 1] = v as u8;
 }
 
-fn checksum(block: &[u8]) -> u16 {
+pub(crate) fn checksum(block: &[u8]) -> u16 {
     let mut sum = 0u32;
     let mut i = 0;
     while i + 1 < block.len() {
@@ -142,7 +149,7 @@ fn checksum(block: &[u8]) -> u16 {
     !(sum as u16)
 }
 
-fn mac_text(mac: &[u8; 6], out: &mut [u8; 17]) {
+pub(crate) fn mac_text(mac: &[u8; 6], out: &mut [u8; 17]) {
     let hex = b"0123456789abcdef";
     let mut at = 0;
     for (i, byte) in mac.iter().enumerate() {
@@ -241,9 +248,9 @@ impl Ring {
     }
 }
 
-struct Wire {
+pub(crate) struct Wire {
     bar: u16,
-    mac: [u8; 6],
+    pub(crate) mac: [u8; 6],
     rx: Ring,
     tx: Ring,
 }
@@ -323,7 +330,7 @@ impl Wire {
     // before the chain goes back up — a reposted buffer belongs to the
     // device the moment the doorbell rings. The wire never stops
     // listening.
-    fn receive(&mut self) -> Option<&'static [u8]> {
+    pub(crate) fn receive(&mut self) -> Option<&'static [u8]> {
         if !self.rx.arrived() {
             return None;
         }
@@ -356,7 +363,7 @@ impl Wire {
         body
     }
 
-    fn send(&mut self, frame: &[u8]) {
+    pub(crate) fn send(&mut self, frame: &[u8]) {
         let hand = unsafe { &*(NET_ADDR as *const WireHandover) };
         unsafe {
             let at = self.slot(0x1000);
@@ -418,7 +425,7 @@ impl Wire {
     }
 }
 
-fn frame_type(frame: &[u8], ethertype: u16) -> bool {
+pub(crate) fn frame_type(frame: &[u8], ethertype: u16) -> bool {
     frame.len() >= 14 && ((frame[12] as u16) << 8 | frame[13] as u16) == ethertype
 }
 
@@ -489,7 +496,11 @@ pub fn wire_up(board: &seance::transport::Board) {
 }
 
 fn speak(board: &seance::transport::Board) {
-    let mut wire = match Wire::probe() {
+    let probed = Wire::probe();
+    unsafe {
+        *core::ptr::addr_of_mut!(THE_WIRE).as_mut().unwrap() = probed;
+    }
+    let mut wire = match the_wire() {
         Some(wire) => {
             post_mac(board, b"the wire answers, ", &wire.mac);
             wire

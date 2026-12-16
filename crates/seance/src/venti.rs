@@ -12,6 +12,13 @@ pub const VR_BURY_DISK: u8 = 0x22;
 pub const VR_FAIL: u8 = 0x51;
 pub const REPLY_FLAG: u8 = 0x80;
 pub const VT_DATA: u8 = 0x08;
+// The ether verbs (1.8): errands for the wire, riding the fifth board.
+// The score slot carries an address where one is needed: ip in the first
+// four bytes, the port big-endian in the next two.
+pub const EV_ARP: u8 = 0x61; // dump the wire's arp table; the answer is text
+pub const EV_UDP_ECHO: u8 = 0x62; // send one datagram the score names
+pub const EV_SERVE9P: u8 = 0x63; // "give me a stranger's 9P frame" (the answer carries it)
+pub const EV_PUT9P: u8 = 0x64; // "send this 9P frame down the wire", no answer comes
 
 pub type Score = [u8; 20];
 

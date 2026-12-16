@@ -318,6 +318,112 @@ jobs:
           echo "::error::serial-tail20:"
           tail -20 serial.log 2>/dev/null | while IFS= read -r line; do echo "::error::| $line"; done
 
+
+  ether:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - run: sudo apt-get update && sudo apt-get install -y xorriso qemu-system-x86
+      - run: tools/requiem/forge.sh
+      - name: two cases in one room, 9P over the wire
+        run: |
+          qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
+            -drive file=build/disk.img,format=raw,if=none,id=d0 \
+            -device virtio-blk-pci,drive=d0,disable-legacy=off \
+            -netdev socket,id=n0,listen=:5645 \
+            -device virtio-net-pci,netdev=n0,disable-legacy=off \
+            -display none -serial file:serial-a.log \
+            -qmp unix:qmp-a.sock,server,nowait &
+          APID=$!
+          sleep 2
+          qemu-system-x86_64 -M q35 -m 2G -cdrom necrosis.iso \
+            -drive file=build/disk.img,format=raw,if=none,id=d0 \
+            -device virtio-blk-pci,drive=d0,disable-legacy=off \
+            -netdev socket,id=n1,connect=127.0.0.1:5645 \
+            -device virtio-net-pci,netdev=n1,disable-legacy=off \
+            -display none -serial file:serial-b.log \
+            -qmp unix:qmp-b.sock,server,nowait &
+          BPID=$!
+          python3 -c 'import json, os, socket, time
+          def qmp(path):
+              s = None
+              for _ in range(200):
+                  if os.path.exists(path):
+                      try:
+                          s = socket.socket(socket.AF_UNIX)
+                          s.connect(path)
+                          break
+                      except OSError:
+                          s = None
+                  time.sleep(0.05)
+              if s is None:
+                  raise SystemExit("no qmp socket at " + path)
+              f = s.makefile("rw")
+              f.readline()
+              f.write(json.dumps({"execute": "qmp_capabilities"}) + "\n")
+              f.flush()
+              f.readline()
+              return f
+          def keys(f, names):
+              for name in names:
+                  ev = [{"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": name}}}, {"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": name}}}]
+                  f.write(json.dumps({"execute": "input-send-event", "arguments": {"events": ev}}) + "\n")
+                  f.flush()
+                  f.readline()
+                  time.sleep(1.5)
+          def wait_text(path, text, timeout):
+              t0 = time.time()
+              while time.time() - t0 < timeout:
+                  if text in open(path, errors="replace").read():
+                      return
+                  time.sleep(0.5)
+              raise SystemExit("the wire never said: " + text)
+          a = qmp("qmp-a.sock")
+          b = qmp("qmp-b.sock")
+          wait_text("serial-a.log", "grave: TempleOS", 180)
+          wait_text("serial-b.log", "grave: TempleOS", 180)
+          keys(a, "w")
+          wait_text("serial-a.log", "ether: the door stands open", 60)
+          keys(b, "e")
+          wait_text("serial-b.log", "ether: the errand is done", 150)'
+          sleep 2
+          kill $APID $BPID 2>/dev/null || true
+          python3 -c 'import sys
+          a = open("serial-a.log", errors="replace").read()
+          b = open("serial-b.log", errors="replace").read()
+          tests = [
+              ("door open", "ether: the door stands open at 10.0.3.1" in a),
+              ("stranger came", "ether: a stranger walked in from 10.0.3.2" in a),
+              ("echo bell rung", "ether: the echo bell rung" in a),
+              ("stranger left", "ether: the stranger left" in a),
+              ("udp echoed home", "ether: the echo came home, necrosis" in b),
+              ("9P2000 over the wire", "ether: the neighbor's gravekeeper answers 9P2000" in b),
+              ("arp read", "ether: the neighbor's arp, " in b),
+              ("neighbor knows us", "ether: the neighbor knows us" in b),
+              ("bell through the wire", "ether: a stray datagram rang, hello stranger" in b),
+              ("epitaph read", "ether: the neighbor's epitaph, " in b),
+              ("errand done", "ether: the errand is done" in b),
+              ("no faults a", "cpu: fault " not in a),
+              ("no faults b", "cpu: fault " not in b),
+          ]
+          rotten = [name for name, ok in tests if not ok]
+          for name, ok in tests:
+              if not ok:
+                  print("CHECK FAILED: " + name)
+          if rotten:
+              sys.exit(1)
+          print("ETHER OK: the morgue has a neighbor")'
+      - name: what the wire said, if it said nothing good
+        if: failure()
+        run: |
+          echo "::error::serial-a-tail20:"
+          tail -20 serial-a.log 2>/dev/null | while IFS= read -r line; do echo "::error::| $line"; done
+          echo "::error::serial-b-tail20:"
+          tail -20 serial-b.log 2>/dev/null | while IFS= read -r line; do echo "::error::| $line"; done
+
   requiem-release:
     if: startsWith(github.ref, 'refs/tags/requiem-')
     runs-on: ubuntu-latest

@@ -82,13 +82,22 @@ license = "Public-Domain"
 organ = "8x8 font"
 recipient = "marrow"
 
+[bsd43]
+name = "4.3BSD-Tahoe"
+born = 1988
+died = 1990
+license = "BSD-4-Clause-UC"
+url = "https://www.tuhs.org"
+organ = "the tcp header layout, the tcp state names, the checksum pseudo-header (names and shapes, modeled in Rust)"
+recipient = "phantom"
+
 [pedigree]
 charnel = "minix1"
 marrow = "minix1, unix-v6, templeos"
 seance = "plan9, mach, keykos-eros"
 ouija = "plan9, mach"
-sexton = ""
-phantom = "atheos, syllable, vsta"
+sexton = "plan9"
+phantom = "atheos, syllable, vsta, bsd43"
 ossuary = "plan9"
 sepulcher = "plan9"
 requiem = "unix-v6"
